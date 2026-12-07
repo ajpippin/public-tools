@@ -159,67 +159,87 @@ pub fn run() -> Result<()> {
     }
     // Found once, so that config print and edit use the file that the aliases
     // came from, even if an alias adds a --config of its own.
-    let path = match config_argument(&args) {
-        Some(path) => Ok(path),
-        None => config::default_path(),
-    };
-    let loaded = match &path {
-        Ok(path) if path.exists() => config::load(path),
-        Ok(path) => Err(anyhow!("{}", missing_config(path))),
-        Err(error) => Err(anyhow!("{error:#}")),
-    };
-    // config and examples have to work when the configuration is missing or
-    // broken, or can't even be located. When it loads, they wait for alias
-    // expansion like the others, so that an alias such as "config edit" takes
-    // effect.
-    let settings = match (loaded, first) {
-        (Ok(settings), _) => settings,
-        (Err(error), Ok(cli)) => {
-            if without_settings(&cli, &path)? {
-                return Ok(());
-            }
-            return Err(error);
-        }
-        // With no configuration there are no aliases, so a mistake in these
-        // commands is a usage error rather than a configuration one.
-        (Err(error), Err(usage)) => {
-            if matches!(command_word(&args), Some("config" | "examples")) {
-                usage.exit();
-            }
-            return Err(error);
-        }
+    let path = config_path(&args);
+    let settings = match load_settings(&path) {
+        Ok(settings) => settings,
+        Err(error) => return without_a_configuration(error, first, &args, &path),
     };
     let cli = Cli::parse_from(protect_video_ids(expand_aliases(args, &settings.aliases)));
     if without_settings(&cli, &path)? {
         return Ok(());
     }
-    let scratch = tempfile::tempdir().context("create temporary directory")?;
-    let binary = &settings.yt_dlp_binary;
-    for args in invocations(&cli.command, &settings, scratch.path())? {
-        let status = Command::new(binary)
-            .args(args)
-            .envs(
-                settings
-                    .env
-                    .iter()
-                    .filter(|(name, _)| env::var_os(name).is_none()),
-            )
-            .status()
-            .with_context(|| format!("run {binary}"))?;
-        if !status.success() {
-            bail!("{binary} failed: {status}");
-        }
+    download(&cli.command, &settings)
+}
+
+fn config_path(args: &[OsString]) -> Result<PathBuf> {
+    match config_argument(args) {
+        Some(path) => Ok(path),
+        None => config::default_path(),
     }
-    let kinds = kinds(&cli.command)?;
+}
+
+fn load_settings(path: &Result<PathBuf>) -> Result<Config> {
+    match path {
+        Ok(path) if path.exists() => config::load(path),
+        Ok(path) => Err(anyhow!("{}", missing_config(path))),
+        Err(error) => Err(anyhow!("{error:#}")),
+    }
+}
+
+// config and examples have to work when the configuration is missing or
+// broken, or can't even be located. When it loads, they wait for alias
+// expansion like the others, so that an alias such as "config edit" takes
+// effect. Other commands stop with the configuration's error.
+fn without_a_configuration(
+    error: anyhow::Error,
+    first: Result<Cli, clap::Error>,
+    args: &[OsString],
+    path: &Result<PathBuf>,
+) -> Result<()> {
+    match first {
+        Ok(cli) if without_settings(&cli, path)? => Ok(()),
+        // With no configuration there are no aliases, so a mistake in these
+        // commands is a usage error rather than a configuration one.
+        Err(usage) if matches!(command_word(args), Some("config" | "examples")) => usage.exit(),
+        _ => Err(error),
+    }
+}
+
+// Runs yt-dlp once per invocation, then makes the MP3s and the transcripts
+// from what it saved.
+fn download(command: &Action, settings: &Config) -> Result<()> {
+    let scratch = tempfile::tempdir().context("create temporary directory")?;
+    for args in invocations(command, settings, scratch.path())? {
+        run_yt_dlp(settings, args)?;
+    }
+    let kinds = kinds(command)?;
     if extracts_audio(&kinds) {
         extract_audio(&settings.ffmpeg_binary, &scratch.path().join(VIDEOS))?;
     }
-    if let Action::Get { dir, .. } = &cli.command
+    if let Action::Get { dir, .. } = command
         && kinds.contains(&Kind::Txt)
     {
-        for path in transcript::save(scratch.path(), &output_dir(dir, &settings)?)? {
+        for path in transcript::save(scratch.path(), &output_dir(dir, settings)?)? {
             println!("{}", path.display());
         }
+    }
+    Ok(())
+}
+
+fn run_yt_dlp(settings: &Config, args: Vec<OsString>) -> Result<()> {
+    let binary = &settings.yt_dlp_binary;
+    let status = Command::new(binary)
+        .args(args)
+        .envs(
+            settings
+                .env
+                .iter()
+                .filter(|(name, _)| env::var_os(name).is_none()),
+        )
+        .status()
+        .with_context(|| format!("run {binary}"))?;
+    if !status.success() {
+        bail!("{binary} failed: {status}");
     }
     Ok(())
 }
