@@ -17,13 +17,14 @@ shows how to create the first one, such as:
 
 ```sh
 mkdir -p ~/.config/tools
-ytd init > ~/.config/tools/ytd.toml
+ytd config init > ~/.config/tools/ytd.toml
 ```
 
 ```text
 ytd get [--dir DIR] [--type TYPES] [--video] [--audio] [--transcript] [--lang LANGS] <url>... [-- <yt-dlp argument>...]
 ytd list [--text] <url>... [-- <yt-dlp argument>...]
-ytd init
+ytd config [print | init | edit]
+ytd examples
 ytd --version
 ```
 
@@ -77,9 +78,24 @@ is available.
 A URL can be a bare YouTube video ID. An 11-character ID that starts with `-` is
 turned into a full URL, so that it isn't read as an option.
 
-`init` prints a default configuration file to stdout, with every setting
-commented out. It neither reads nor writes the configuration, so it works when
-the file is missing or broken, as do `--help` and `--version`.
+`examples` prints example `get` commands for each format and for combinations
+of them, such as `--type mp4,mp3` and `--audio --transcript`. Like `--help`, it
+works without a configuration file.
+
+`config` works with the configuration file:
+
+- `config print`, or `config` alone, prints the file's path as a `# path` line,
+  then a blank line, then the file's contents.
+- `config init` prints a default configuration file to stdout, with every
+  setting commented out. It neither reads nor writes the configuration, so it
+  works when the file is missing or broken, as do `--help` and `--version`.
+- `config edit` opens the file in the first editor it finds of `$VISUAL`,
+  `$EDITOR`, `vim`, and `vi`. `$VISUAL` and `$EDITOR` are split on whitespace,
+  so they can include options, such as `code -w`. It stops with an error if none
+  of them is found, or if the editor fails.
+
+`config print` and `config edit` don't parse the file, so they work when it is
+broken, but they stop with the same error as other commands when it is missing.
 
 Anything after `--` goes to yt-dlp unchanged, after the configured `extra_args`:
 
@@ -125,7 +141,7 @@ you had typed the right-hand side, so `ytd music <url>` runs
 no shell quoting.
 
 - A key can be several words, and the longest matching key wins.
-- A one-word key never hides `get`, `init`, `list`, or `help`.
+- A one-word key never hides `get`, `list`, `config`, `examples`, or `help`.
 - Only one level of expansion happens, so an alias can't resolve to another alias.
 - If the expansion contains `--`, URLs from the command line go ahead of it.
 

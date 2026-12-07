@@ -164,7 +164,7 @@ fn missing_config_aborts_with_help() {
             config.display()
         )))
         .stderr(predicate::str::contains(format!(
-            "ytd init > \"{}\"",
+            "ytd config init > \"{}\"",
             config.display()
         )))
         .stderr(predicate::str::contains("Usage: ytd"));
@@ -327,10 +327,10 @@ fn reads_aliases_from_config_equals_option() {
 }
 
 #[test]
-fn init_prints_default_config_without_creating_it() {
+fn config_init_prints_default_config_without_creating_it() {
     let dir = tempfile::tempdir().unwrap();
     ytd(dir.path())
-        .arg("init")
+        .args(["config", "init"])
         .assert()
         .success()
         .stdout(predicate::str::starts_with("# ytd configuration."))
@@ -339,9 +339,9 @@ fn init_prints_default_config_without_creating_it() {
 }
 
 #[test]
-fn init_output_is_a_usable_config() {
+fn config_init_output_is_a_usable_config() {
     let dir = tempfile::tempdir().unwrap();
-    let output = ytd(dir.path()).arg("init").output().unwrap();
+    let output = ytd(dir.path()).args(["config", "init"]).output().unwrap();
     let config = dir.path().join(".config/tools/ytd.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(config, output.stdout).unwrap();
@@ -354,11 +354,11 @@ fn init_output_is_a_usable_config() {
 }
 
 #[test]
-fn init_help_and_version_ignore_broken_config() {
+fn config_init_help_and_version_ignore_broken_config() {
     let fixture = fixture();
     fixture.add_config("[env\n");
-    for arg in ["init", "--help", "--version"] {
-        fixture.run().arg(arg).assert().success();
+    for args in [&["config", "init"][..], &["--help"], &["--version"]] {
+        fixture.run().args(args).assert().success();
     }
     fixture.run().args(["get", "u1"]).assert().failure();
 }
@@ -370,13 +370,25 @@ fn help_works_without_config() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(predicate::str::contains("init"));
+        .stdout(predicate::str::contains("config"));
 }
 
 #[test]
-fn init_can_be_reached_through_an_alias() {
+fn examples_work_without_config() {
+    let dir = tempfile::tempdir().unwrap();
+    ytd(dir.path())
+        .arg("examples")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("ytd get --type all "))
+        .stdout(predicate::str::contains("ytd get --audio "));
+    assert!(!dir.path().join(".config").exists());
+}
+
+#[test]
+fn config_init_can_be_reached_through_an_alias() {
     let fixture = fixture();
-    fixture.add_config("[aliases]\ni = \"init\"\n");
+    fixture.add_config("[aliases]\ni = \"config init\"\n");
     fixture
         .run()
         .arg("i")
@@ -585,4 +597,144 @@ fn lang_needs_a_transcript() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("--lang needs --type txt"));
+}
+
+// A fake editor that records its arguments and appends a line to the file.
+const EDITOR: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$0.args"
+for arg; do last=$arg; done
+printf '# edited\n' >> "$last"
+exit "${FAKE_EDITOR_EXIT:-0}"
+"#;
+
+impl Fixture {
+    fn editor(&self, name: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, EDITOR).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn edit(&self) -> Command {
+        let mut command = self.run();
+        command
+            .args(["config", "edit"])
+            .env_remove("VISUAL")
+            .env_remove("EDITOR")
+            .env("PATH", self.dir.path());
+        command
+    }
+}
+
+#[test]
+fn config_prints_location_and_contents_by_default() {
+    let fixture = fixture();
+    let contents = std::fs::read_to_string(&fixture.config).unwrap();
+    let expected = format!("# {}\n\n{contents}", fixture.config.display());
+    for args in [&["config"][..], &["config", "print"]] {
+        fixture
+            .run()
+            .args(args)
+            .assert()
+            .success()
+            .stdout(expected.clone());
+    }
+}
+
+#[test]
+fn config_print_finds_the_default_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join(".config/ytd.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "extra_args = []\n").unwrap();
+    ytd(dir.path())
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(format!("# {}\n\nextra_args = []\n", config.display()));
+}
+
+#[test]
+fn config_works_with_a_broken_config() {
+    let fixture = fixture();
+    fixture.add_config("[env\n");
+    fixture
+        .run()
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("[env\n"));
+    fixture.editor("vi");
+    fixture.edit().assert().success();
+    assert!(fixture.dir.path().join("vi.args").exists());
+}
+
+#[test]
+fn config_reports_a_missing_config() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["config"][..], &["config", "edit"]] {
+        ytd(dir.path())
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("no configuration file at"));
+    }
+}
+
+#[test]
+fn config_edit_uses_visual_first() {
+    let fixture = fixture();
+    let visual = fixture.editor("visual");
+    let editor = fixture.editor("editor");
+    fixture
+        .edit()
+        .env("VISUAL", format!("{} -w", visual.display()))
+        .env("EDITOR", &editor)
+        .assert()
+        .success();
+    let recorded = std::fs::read_to_string(fixture.dir.path().join("visual.args")).unwrap();
+    assert_eq!(recorded, format!("-w\n{}\n", fixture.config.display()));
+    assert!(!fixture.dir.path().join("editor.args").exists());
+    let contents = std::fs::read_to_string(&fixture.config).unwrap();
+    assert!(contents.ends_with("# edited\n"));
+}
+
+#[test]
+fn config_edit_falls_back_to_editor_then_vim_then_vi() {
+    let fixture = fixture();
+    let args = |name: &str| fixture.dir.path().join(format!("{name}.args"));
+    fixture.editor("vi");
+    fixture.edit().assert().success();
+    assert!(args("vi").exists());
+    fixture.editor("vim");
+    fixture.edit().assert().success();
+    assert!(args("vim").exists());
+    fixture.editor("editor");
+    fixture.edit().env("EDITOR", "editor").assert().success();
+    assert!(args("editor").exists());
+}
+
+#[test]
+fn config_edit_without_an_editor_is_an_error() {
+    let fixture = fixture();
+    let before = std::fs::read_to_string(&fixture.config).unwrap();
+    fixture
+        .edit()
+        .env("VISUAL", "no-such-editor")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no editor found"));
+    assert_eq!(std::fs::read_to_string(&fixture.config).unwrap(), before);
+}
+
+#[test]
+fn config_edit_reports_editor_failure() {
+    let fixture = fixture();
+    fixture.editor("vi");
+    fixture
+        .edit()
+        .env("FAKE_EDITOR_EXIT", "3")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("vi failed"));
 }

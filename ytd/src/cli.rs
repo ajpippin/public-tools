@@ -12,7 +12,38 @@ use std::process::Command;
 const LIST_TEMPLATE: &str = "%(title)s [%(id)s]";
 const VIDEO_URL: &str = "https://www.youtube.com/watch?v=";
 const PLAYLIST_URL: &str = "https://www.youtube.com/playlist?list=";
-const COMMANDS: [&str; 4] = ["get", "init", "list", "help"];
+const COMMANDS: [&str; 5] = ["get", "list", "config", "examples", "help"];
+const EXAMPLES: &str = r#"Examples of saving files with ytd get. A URL can also be a bare video ID.
+
+The video, as MP4 (the default):
+  ytd get 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --video 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type mp4 'https://www.youtube.com/watch?v=VIDEO'
+
+The audio, as MP3:
+  ytd get --audio 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type mp3 'https://www.youtube.com/watch?v=VIDEO'
+
+The captions, as plain text:
+  ytd get --transcript 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type txt --lang 'en,fr' 'https://www.youtube.com/watch?v=VIDEO'
+
+Several formats at once:
+  ytd get --type mp4,mp3 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --audio --transcript 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type all 'https://www.youtube.com/watch?v=VIDEO'
+
+Somewhere other than the configured download directory:
+  ytd get --audio --dir ~/Music 'https://www.youtube.com/watch?v=VIDEO'
+
+A whole playlist, or several URLs:
+  ytd get --audio 'https://www.youtube.com/playlist?list=PLAYLIST'
+  ytd get --type mp4,txt 'https://www.youtube.com/watch?v=VIDEO&list=PLAYLIST' -- --yes-playlist
+  ytd get VIDEO1 VIDEO2 VIDEO3
+
+With yt-dlp options after --:
+  ytd get 'https://www.youtube.com/watch?v=VIDEO' -- --format 'bestvideo[height<=1080]+bestaudio'
+"#;
 // Under scratch, the videos that yt-dlp saved, for extracting their audio.
 const VIDEOS: &str = "videos";
 
@@ -66,8 +97,6 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
-    /// Print a default configuration file.
-    Init,
     /// List the videos in a playlist or channel without downloading them.
     List {
         #[arg(long, help = "Print a title and ID line per video instead of JSON")]
@@ -75,6 +104,23 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
+    /// Show examples of saving videos, audio, and transcripts with get.
+    Examples,
+    /// Show, print a default for, or edit the configuration file.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigAction>,
+    },
+}
+
+#[derive(Clone, Copy, Subcommand)]
+enum ConfigAction {
+    /// Show the configuration file's location and contents (the default).
+    Print,
+    /// Print a default configuration file.
+    Init,
+    /// Edit the configuration file with $VISUAL, $EDITOR, vim, or vi.
+    Edit,
 }
 
 // The order here is the order of the downloads.
@@ -106,10 +152,7 @@ pub fn run() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
     // These have to work when the configuration is missing or broken.
     match Cli::try_parse_from(&args) {
-        Ok(cli) if matches!(cli.command, Action::Init) => {
-            print!("{}", config::STARTER);
-            return Ok(());
-        }
+        Ok(cli) if without_settings(&cli)? => return Ok(()),
         Err(error) if !error.use_stderr() => error.exit(),
         _ => {}
     }
@@ -122,8 +165,7 @@ pub fn run() -> Result<()> {
     }
     let settings = config::load(&path)?;
     let cli = Cli::parse_from(protect_video_ids(expand_aliases(args, &settings.aliases)));
-    if matches!(cli.command, Action::Init) {
-        print!("{}", config::STARTER);
+    if without_settings(&cli)? {
         return Ok(());
     }
     let scratch = tempfile::tempdir().context("create temporary directory")?;
@@ -155,6 +197,98 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+// Runs the commands that need no usable configuration, so that they work when
+// the file is broken, and returns false for the others.
+fn without_settings(cli: &Cli) -> Result<bool> {
+    let command = match &cli.command {
+        Action::Examples => {
+            print!("{EXAMPLES}");
+            return Ok(true);
+        }
+        Action::Config { command } => command,
+        _ => return Ok(false),
+    };
+    let command = command.unwrap_or(ConfigAction::Print);
+    if let ConfigAction::Init = command {
+        print!("{}", config::STARTER);
+        return Ok(true);
+    }
+    let path = match &cli.config {
+        Some(path) => path.clone(),
+        None => config::default_path()?,
+    };
+    if !path.exists() {
+        bail!("{}", missing_config(&path));
+    }
+    match command {
+        ConfigAction::Print => print!("{}", show_config(&path)?),
+        _ => edit_config(&path)?,
+    }
+    Ok(true)
+}
+
+fn show_config(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path).with_context(|| format!("read config {:?}", path))?;
+    let newline = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    Ok(format!("# {}\n\n{text}{newline}", path.display()))
+}
+
+fn edit_config(path: &Path) -> Result<()> {
+    let Some(mut editor) = editor(
+        env::var_os("VISUAL"),
+        env::var_os("EDITOR"),
+        env::var_os("PATH"),
+    ) else {
+        bail!("no editor found: set VISUAL or EDITOR, or install vim or vi");
+    };
+    let program = editor.remove(0);
+    let status = Command::new(&program)
+        .args(editor)
+        .arg(path)
+        .status()
+        .with_context(|| format!("run {program}"))?;
+    if !status.success() {
+        bail!("{program} failed: {status}");
+    }
+    Ok(())
+}
+
+// The first of $VISUAL, $EDITOR, vim, and vi whose program can be found, split
+// on whitespace into the program and its arguments.
+fn editor(
+    visual: Option<OsString>,
+    editor: Option<OsString>,
+    path: Option<OsString>,
+) -> Option<Vec<String>> {
+    [visual, editor]
+        .into_iter()
+        .flatten()
+        .filter_map(|value| value.into_string().ok())
+        .chain(["vim".into(), "vi".into()])
+        .map(|value| {
+            value
+                .split_whitespace()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .find(|words| {
+            words
+                .first()
+                .is_some_and(|program| found(program, path.as_deref()))
+        })
+}
+
+fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    path.is_some_and(|path| env::split_paths(path).any(|dir| dir.join(program).is_file()))
 }
 
 // With both the video and the audio wanted, the audio comes from the
@@ -236,7 +370,7 @@ fn missing_config(path: &Path) -> String {
             format!("  mkdir -p \"{}\"\n", dir.display())
         });
     format!(
-        "no configuration file at {path}\n\nCreate one with:\n{mkdir}  ytd init > \"{path}\"\n\n{help}",
+        "no configuration file at {path}\n\nCreate one with:\n{mkdir}  ytd config init > \"{path}\"\n\n{help}",
         path = path.display(),
         help = Cli::command().render_help().to_string().trim_end(),
     )
@@ -384,7 +518,9 @@ fn invocations(action: &Action, settings: &Config, scratch: &Path) -> Result<Vec
                 .collect();
             (runs, target)
         }
-        Action::Init => unreachable!("init runs no yt-dlp command"),
+        Action::Config { .. } | Action::Examples => {
+            unreachable!("config and examples run no yt-dlp command")
+        }
         Action::List { text, target } => {
             let mut args = vec!["--flat-playlist".into()];
             if *text {
@@ -679,7 +815,7 @@ mod tests {
         let message = missing_config(Path::new("/x/etc/ytd.toml"));
         assert!(message.starts_with("no configuration file at /x/etc/ytd.toml\n"));
         assert!(message.contains("  mkdir -p \"/x/etc\"\n"));
-        assert!(message.contains("  ytd init > \"/x/etc/ytd.toml\"\n"));
+        assert!(message.contains("  ytd config init > \"/x/etc/ytd.toml\"\n"));
         assert!(message.contains("Usage: ytd"));
         assert!(!missing_config(Path::new("ytd.toml")).contains("mkdir"));
     }
@@ -908,6 +1044,94 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    #[test]
+    fn config_defaults_to_print() {
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Action::Config { command: None } => "none",
+            Action::Config {
+                command: Some(ConfigAction::Print),
+            } => "print",
+            Action::Config {
+                command: Some(ConfigAction::Init),
+            } => "init",
+            Action::Config {
+                command: Some(ConfigAction::Edit),
+            } => "edit",
+            _ => "other",
+        };
+        assert_eq!(parsed(&["ytd", "config"]), "none");
+        assert_eq!(parsed(&["ytd", "config", "print"]), "print");
+        assert_eq!(parsed(&["ytd", "config", "init"]), "init");
+        assert_eq!(parsed(&["ytd", "config", "edit"]), "edit");
+        assert!(Cli::try_parse_from(["ytd", "config", "show"]).is_err());
+        assert!(Cli::try_parse_from(["ytd", "init"]).is_err());
+    }
+
+    // Every example has to parse, so that none of them goes stale.
+    #[test]
+    fn examples_are_valid_get_commands() {
+        let mut count = 0;
+        for line in EXAMPLES.lines().filter(|line| line.starts_with("  ytd ")) {
+            let words: Vec<String> = line
+                .split_whitespace()
+                .map(|word| word.trim_matches('\'').to_string())
+                .collect();
+            let cli = Cli::try_parse_from(protect_video_ids(
+                words.iter().map(OsString::from).collect(),
+            ))
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+            assert!(matches!(cli.command, Action::Get { .. }), "{line}");
+            kinds(&cli.command).unwrap_or_else(|error| panic!("{line}: {error}"));
+            count += 1;
+        }
+        assert!(count > 10);
+    }
+
+    #[test]
+    fn show_config_heads_the_contents_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ytd.toml");
+        fs::write(&path, "extra_args = []").unwrap();
+        assert_eq!(
+            show_config(&path).unwrap(),
+            format!("# {}\n\nextra_args = []\n", path.display())
+        );
+    }
+
+    fn chosen(
+        visual: Option<&str>,
+        editor_var: Option<&str>,
+        programs: &[&str],
+    ) -> Option<Vec<String>> {
+        let dir = tempfile::tempdir().unwrap();
+        for program in programs {
+            fs::write(dir.path().join(program), "").unwrap();
+        }
+        editor(
+            visual.map(OsString::from),
+            editor_var.map(OsString::from),
+            Some(dir.path().as_os_str().to_owned()),
+        )
+    }
+
+    #[test]
+    fn editor_prefers_visual_then_editor_then_vim_then_vi() {
+        let all = ["ed", "nano", "vim", "vi"];
+        assert_eq!(
+            chosen(Some("ed -p x"), Some("nano"), &all).unwrap(),
+            ["ed", "-p", "x"]
+        );
+        assert_eq!(chosen(None, Some("nano"), &all).unwrap(), ["nano"]);
+        assert_eq!(chosen(Some(""), Some(""), &all).unwrap(), ["vim"]);
+        assert_eq!(chosen(None, None, &["vi"]).unwrap(), ["vi"]);
+    }
+
+    #[test]
+    fn editor_skips_programs_that_are_not_found() {
+        assert_eq!(chosen(Some("ed"), Some("nano"), &["vi"]).unwrap(), ["vi"]);
+        assert_eq!(chosen(Some("ed"), None, &[]), None);
     }
 
     #[test]
