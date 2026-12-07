@@ -1,18 +1,50 @@
 use crate::config::{self, Config};
 use crate::transcript;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const LIST_TEMPLATE: &str = "%(title)s [%(id)s]";
 const VIDEO_URL: &str = "https://www.youtube.com/watch?v=";
 const PLAYLIST_URL: &str = "https://www.youtube.com/playlist?list=";
-const COMMANDS: [&str; 4] = ["get", "init", "list", "help"];
+const COMMANDS: [&str; 5] = ["get", "list", "config", "examples", "help"];
+const EXAMPLES: &str = r#"Examples of saving files with ytd get. A URL can also be a bare video ID.
+
+The video, as MP4 (the default):
+  ytd get 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --video 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type mp4 'https://www.youtube.com/watch?v=VIDEO'
+
+The audio, as MP3:
+  ytd get --audio 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type mp3 'https://www.youtube.com/watch?v=VIDEO'
+
+The captions, as plain text:
+  ytd get --transcript 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type txt --lang 'en,fr' 'https://www.youtube.com/watch?v=VIDEO'
+
+Several formats at once:
+  ytd get --type mp4,mp3 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --audio --transcript 'https://www.youtube.com/watch?v=VIDEO'
+  ytd get --type all 'https://www.youtube.com/watch?v=VIDEO'
+
+Somewhere other than the configured download directory:
+  ytd get --audio --dir ~/Music 'https://www.youtube.com/watch?v=VIDEO'
+
+A whole playlist, or several URLs:
+  ytd get --audio 'https://www.youtube.com/playlist?list=PLAYLIST'
+  ytd get --type mp4,txt 'https://www.youtube.com/watch?v=VIDEO&list=PLAYLIST' -- --yes-playlist
+  ytd get VIDEO1 VIDEO2 VIDEO3
+
+With yt-dlp options after --:
+  ytd get 'https://www.youtube.com/watch?v=VIDEO' -- --format 'bestvideo[height<=1080]+bestaudio'
+"#;
 // Under scratch, the videos that yt-dlp saved, for extracting their audio.
 const VIDEOS: &str = "videos";
 
@@ -66,8 +98,6 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
-    /// Print a default configuration file.
-    Init,
     /// List the videos in a playlist or channel without downloading them.
     List {
         #[arg(long, help = "Print a title and ID line per video instead of JSON")]
@@ -75,6 +105,23 @@ enum Action {
         #[command(flatten)]
         target: Target,
     },
+    /// Show examples of saving videos, audio, and transcripts with get.
+    Examples,
+    /// Show, print a default for, or edit the configuration file.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigAction>,
+    },
+}
+
+#[derive(Clone, Copy, Subcommand)]
+enum ConfigAction {
+    /// Show the configuration file's location and contents (the default).
+    Print,
+    /// Print a default configuration file.
+    Init,
+    /// Edit the configuration file with $VISUAL, $EDITOR, vim, or vi.
+    Edit,
 }
 
 // The order here is the order of the downloads.
@@ -104,26 +151,46 @@ struct Target {
 
 pub fn run() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
-    // These have to work when the configuration is missing or broken.
-    match Cli::try_parse_from(&args) {
-        Ok(cli) if matches!(cli.command, Action::Init) => {
-            print!("{}", config::STARTER);
-            return Ok(());
-        }
-        Err(error) if !error.use_stderr() => error.exit(),
-        _ => {}
+    let first = Cli::try_parse_from(&args);
+    if let Err(error) = &first
+        && !error.use_stderr()
+    {
+        error.exit();
     }
+    // Found once, so that config print and edit use the file that the aliases
+    // came from, even if an alias adds a --config of its own.
     let path = match config_argument(&args) {
-        Some(path) => path,
-        None => config::default_path()?,
+        Some(path) => Ok(path),
+        None => config::default_path(),
     };
-    if !path.exists() {
-        bail!("{}", missing_config(&path));
-    }
-    let settings = config::load(&path)?;
+    let loaded = match &path {
+        Ok(path) if path.exists() => config::load(path),
+        Ok(path) => Err(anyhow!("{}", missing_config(path))),
+        Err(error) => Err(anyhow!("{error:#}")),
+    };
+    // config and examples have to work when the configuration is missing or
+    // broken, or can't even be located. When it loads, they wait for alias
+    // expansion like the others, so that an alias such as "config edit" takes
+    // effect.
+    let settings = match (loaded, first) {
+        (Ok(settings), _) => settings,
+        (Err(error), Ok(cli)) => {
+            if without_settings(&cli, &path)? {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        // With no configuration there are no aliases, so a mistake in these
+        // commands is a usage error rather than a configuration one.
+        (Err(error), Err(usage)) => {
+            if matches!(command_word(&args), Some("config" | "examples")) {
+                usage.exit();
+            }
+            return Err(error);
+        }
+    };
     let cli = Cli::parse_from(protect_video_ids(expand_aliases(args, &settings.aliases)));
-    if matches!(cli.command, Action::Init) {
-        print!("{}", config::STARTER);
+    if without_settings(&cli, &path)? {
         return Ok(());
     }
     let scratch = tempfile::tempdir().context("create temporary directory")?;
@@ -155,6 +222,164 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+// The first word that isn't --config or its value: the command, unless it is an
+// alias.
+fn command_word(args: &[OsString]) -> Option<&str> {
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        let word = word.to_str()?;
+        if word == "--config" {
+            words.next();
+        } else if !word.starts_with("--config=") {
+            return Some(word);
+        }
+    }
+    None
+}
+
+// Runs the commands that need no usable configuration, so that they work when
+// the file is broken, and returns false for the others. Only config print and
+// edit use the path.
+fn without_settings(cli: &Cli, path: &Result<PathBuf>) -> Result<bool> {
+    let command = match &cli.command {
+        Action::Examples => {
+            print!("{EXAMPLES}");
+            return Ok(true);
+        }
+        Action::Config { command } => command,
+        _ => return Ok(false),
+    };
+    let command = command.unwrap_or(ConfigAction::Print);
+    if let ConfigAction::Init = command {
+        print!("{}", config::STARTER);
+        return Ok(true);
+    }
+    let path = path.as_ref().map_err(|error| anyhow!("{error:#}"))?;
+    if !path.exists() {
+        bail!("{}", missing_config(path));
+    }
+    match command {
+        ConfigAction::Print => std::io::stdout()
+            .write_all(&show_config(path)?)
+            .context("write to stdout")?,
+        _ => edit_config(path)?,
+    }
+    Ok(true)
+}
+
+// The contents go out as they are, so that a file that isn't UTF-8 still prints.
+fn show_config(path: &Path) -> Result<Vec<u8>> {
+    let contents = fs::read(path).with_context(|| format!("read config {:?}", path))?;
+    let mut shown = format!("# {}\n\n", path.display()).into_bytes();
+    shown.extend_from_slice(&contents);
+    if contents.last().is_some_and(|byte| *byte != b'\n') {
+        shown.push(b'\n');
+    }
+    Ok(shown)
+}
+
+fn edit_config(path: &Path) -> Result<()> {
+    let mut editor = editor(
+        env::var_os("VISUAL"),
+        env::var_os("EDITOR"),
+        env::var_os("PATH"),
+    )?;
+    let program = editor.remove(0);
+    let status = Command::new(&program)
+        .args(editor)
+        .arg(path)
+        .status()
+        .with_context(|| format!("run {program}"))?;
+    if !status.success() {
+        bail!("{program} failed: {status}");
+    }
+    Ok(())
+}
+
+// The program and arguments from $VISUAL, or else $EDITOR, or else vim or vi.
+// A variable that is set but can't be used is an error rather than skipped, so
+// that the editor someone chose is never silently replaced.
+fn editor(
+    visual: Option<OsString>,
+    editor: Option<OsString>,
+    path: Option<OsString>,
+) -> Result<Vec<String>> {
+    let path = path.as_deref();
+    for (name, value) in [("VISUAL", visual), ("EDITOR", editor)] {
+        let Some(value) = value else { continue };
+        let Some(text) = value.to_str() else {
+            bail!("{name} is not valid UTF-8: {value:?}");
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let words = editor_words(text);
+        if !found(&words[0], path) {
+            bail!("editor not found: {name} is {text:?}");
+        }
+        return Ok(words);
+    }
+    ["vim", "vi"]
+        .into_iter()
+        .find(|program| found(program, path))
+        .map(|program| vec![program.to_string()])
+        .context("no editor found: set VISUAL or EDITOR, or install vim or vi")
+}
+
+// A value that names a file as a whole is the program, so that its path may
+// contain spaces. Otherwise it is split on whitespace into the program and its
+// arguments. A leading ~/ in the program is the home directory.
+fn editor_words(text: &str) -> Vec<String> {
+    let whole = expand_tilde(text.trim());
+    if whole.contains(std::path::is_separator) && Path::new(&whole).is_file() {
+        return vec![whole];
+    }
+    let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
+    words[0] = expand_tilde(&words[0]);
+    words
+}
+
+fn expand_tilde(program: &str) -> String {
+    match (program.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => program.to_string(),
+    }
+}
+
+// Without PATH, the search uses the same default path that execvp does.
+const DEFAULT_PATH: &str = "/usr/bin:/bin";
+
+fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    if program.contains(std::path::is_separator) {
+        return executable(Path::new(program));
+    }
+    let path = path.unwrap_or(DEFAULT_PATH.as_ref());
+    env::split_paths(path).any(|dir| executable(&dir.join(program)))
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+// Elsewhere, such as on Windows, a program may also be named without one of the
+// PATHEXT extensions, such as .exe.
+#[cfg(not(unix))]
+fn executable(path: &Path) -> bool {
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    path.is_file()
+        || extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .any(|extension| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(extension);
+                Path::new(&name).is_file()
+            })
 }
 
 // With both the video and the audio wanted, the audio comes from the
@@ -236,7 +461,7 @@ fn missing_config(path: &Path) -> String {
             format!("  mkdir -p \"{}\"\n", dir.display())
         });
     format!(
-        "no configuration file at {path}\n\nCreate one with:\n{mkdir}  ytd init > \"{path}\"\n\n{help}",
+        "no configuration file at {path}\n\nCreate one with:\n{mkdir}  ytd config init > \"{path}\"\n\n{help}",
         path = path.display(),
         help = Cli::command().render_help().to_string().trim_end(),
     )
@@ -384,7 +609,9 @@ fn invocations(action: &Action, settings: &Config, scratch: &Path) -> Result<Vec
                 .collect();
             (runs, target)
         }
-        Action::Init => unreachable!("init runs no yt-dlp command"),
+        Action::Config { .. } | Action::Examples => {
+            unreachable!("config and examples run no yt-dlp command")
+        }
         Action::List { text, target } => {
             let mut args = vec!["--flat-playlist".into()];
             if *text {
@@ -679,7 +906,7 @@ mod tests {
         let message = missing_config(Path::new("/x/etc/ytd.toml"));
         assert!(message.starts_with("no configuration file at /x/etc/ytd.toml\n"));
         assert!(message.contains("  mkdir -p \"/x/etc\"\n"));
-        assert!(message.contains("  ytd init > \"/x/etc/ytd.toml\"\n"));
+        assert!(message.contains("  ytd config init > \"/x/etc/ytd.toml\"\n"));
         assert!(message.contains("Usage: ytd"));
         assert!(!missing_config(Path::new("ytd.toml")).contains("mkdir"));
     }
@@ -908,6 +1135,181 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
+    }
+
+    #[test]
+    fn config_defaults_to_print() {
+        let parsed = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Action::Config { command: None } => "none",
+            Action::Config {
+                command: Some(ConfigAction::Print),
+            } => "print",
+            Action::Config {
+                command: Some(ConfigAction::Init),
+            } => "init",
+            Action::Config {
+                command: Some(ConfigAction::Edit),
+            } => "edit",
+            _ => "other",
+        };
+        assert_eq!(parsed(&["ytd", "config"]), "none");
+        assert_eq!(parsed(&["ytd", "config", "print"]), "print");
+        assert_eq!(parsed(&["ytd", "config", "init"]), "init");
+        assert_eq!(parsed(&["ytd", "config", "edit"]), "edit");
+        assert!(Cli::try_parse_from(["ytd", "config", "show"]).is_err());
+        assert!(Cli::try_parse_from(["ytd", "init"]).is_err());
+    }
+
+    // Every example has to parse, so that none of them goes stale.
+    #[test]
+    fn examples_are_valid_get_commands() {
+        let mut count = 0;
+        for line in EXAMPLES.lines().filter(|line| line.starts_with("  ytd ")) {
+            let words: Vec<String> = line
+                .split_whitespace()
+                .map(|word| word.trim_matches('\'').to_string())
+                .collect();
+            let cli = Cli::try_parse_from(protect_video_ids(
+                words.iter().map(OsString::from).collect(),
+            ))
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+            assert!(matches!(cli.command, Action::Get { .. }), "{line}");
+            kinds(&cli.command).unwrap_or_else(|error| panic!("{line}: {error}"));
+            count += 1;
+        }
+        assert!(count > 10);
+    }
+
+    #[test]
+    fn show_config_heads_the_contents_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ytd.toml");
+        fs::write(&path, b"extra_args = [] # \xe9").unwrap();
+        let mut expected = format!("# {}\n\n", path.display()).into_bytes();
+        expected.extend_from_slice(b"extra_args = [] # \xe9\n");
+        assert_eq!(show_config(&path).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    fn write_program(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_must_be_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        write_program(&dir.path().join("vim"), 0o644);
+        write_program(&dir.path().join("vi"), 0o755);
+        let path = Some(dir.path().as_os_str().to_owned());
+        assert_eq!(editor(None, None, path).unwrap(), ["vi"]);
+        let vim = dir.path().join("vim");
+        let error = editor(Some(vim.as_os_str().to_owned()), None, None).unwrap_err();
+        assert!(error.to_string().starts_with("editor not found: VISUAL"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn without_path_editors_come_from_the_default_path() {
+        assert!(found("sh", None));
+        assert!(!found("no-such-editor", None));
+    }
+
+    #[cfg(unix)]
+    fn chosen(
+        visual: Option<&str>,
+        editor_var: Option<&str>,
+        programs: &[&str],
+    ) -> Result<Vec<String>> {
+        let dir = tempfile::tempdir().unwrap();
+        for program in programs {
+            write_program(&dir.path().join(program), 0o755);
+        }
+        editor(
+            visual.map(OsString::from),
+            editor_var.map(OsString::from),
+            Some(dir.path().as_os_str().to_owned()),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_prefers_visual_then_editor_then_vim_then_vi() {
+        let all = ["ed", "nano", "vim", "vi"];
+        assert_eq!(
+            chosen(Some("ed -p x"), Some("nano"), &all).unwrap(),
+            ["ed", "-p", "x"]
+        );
+        assert_eq!(chosen(None, Some("nano"), &all).unwrap(), ["nano"]);
+        assert_eq!(chosen(Some(""), Some(""), &all).unwrap(), ["vim"]);
+        assert_eq!(chosen(None, None, &["vi"]).unwrap(), ["vi"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_set_but_not_found_is_an_error() {
+        let error = chosen(Some("ed"), Some("nano"), &["nano", "vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: VISUAL is \"ed\"");
+        let error = chosen(Some("  "), Some("vim"), &["vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: EDITOR is \"vim\"");
+        let error = chosen(None, None, &[]).unwrap_err();
+        assert!(error.to_string().starts_with("no editor found"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_rejects_a_value_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let error = editor(Some(OsString::from_vec(vec![0xff])), None, None).unwrap_err();
+        assert!(error.to_string().starts_with("VISUAL is not valid UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_path_may_contain_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("My Editor");
+        write_program(&program, 0o755);
+        let text = program.to_str().unwrap();
+        assert_eq!(
+            editor(Some(text.into()), None, None).unwrap(),
+            [text.to_string()]
+        );
+    }
+
+    #[test]
+    fn editor_words_expand_a_leading_tilde() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            editor_words("~/bin/no-such-editor -w"),
+            [
+                home.join("bin/no-such-editor")
+                    .to_string_lossy()
+                    .into_owned(),
+                "-w".to_string()
+            ]
+        );
+        assert_eq!(editor_words("ed ~/x"), ["ed", "~/x"]);
+    }
+
+    #[test]
+    fn command_word_skips_the_config_option() {
+        let word = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            command_word(&args).map(String::from)
+        };
+        assert_eq!(word(&["ytd", "config", "show"]).as_deref(), Some("config"));
+        assert_eq!(
+            word(&["ytd", "--config", "x.toml", "examples"]).as_deref(),
+            Some("examples")
+        );
+        assert_eq!(
+            word(&["ytd", "--config=x.toml", "get"]).as_deref(),
+            Some("get")
+        );
+        assert_eq!(word(&["ytd", "--config", "x.toml"]), None);
     }
 
     #[test]

@@ -104,6 +104,11 @@
 - Made `ytd get --type mp4,mp3` download the video once and extract the MP3 from
   it with ffmpeg, set by the new `ffmpeg_binary` setting.
 - Added `ytd get --video`, the same as `--type mp4`.
+- Added `ytd config`, with `print` (the default) to show the configuration
+  file's path and contents, `init` to print a default file, and `edit` to open
+  it in `$VISUAL`, `$EDITOR`, `vim`, or `vi`.
+- Removed `ytd init`, which `ytd config init` replaces.
+- Added `ytd examples`, which prints example `get` commands for each format.
 
 ## Configuration lookup
 
