@@ -754,6 +754,43 @@ fn alias_may_replace_a_config_command() {
 }
 
 #[test]
+fn config_uses_the_file_the_aliases_came_from() {
+    let fixture = fixture();
+    let other = fixture.dir.path().join("other.toml");
+    std::fs::write(&other, "extra_args = []\n").unwrap();
+    fixture.add_config(&format!(
+        "[aliases]\ncfg = \"config print --config {}\"\n",
+        other.display()
+    ));
+    fixture
+        .run()
+        .arg("cfg")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(format!(
+            "# {}\n",
+            fixture.config.display()
+        )));
+}
+
+#[test]
+fn mistyped_config_command_without_a_config_is_a_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["config", "show"][..], &["examples", "extra"]] {
+        ytd(dir.path())
+            .args(args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("no configuration file").not());
+    }
+    ytd(dir.path())
+        .args(["get", "u1"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no configuration file"));
+}
+
+#[test]
 fn config_edit_does_not_replace_a_missing_visual() {
     let fixture = fixture();
     fixture.editor("vi");

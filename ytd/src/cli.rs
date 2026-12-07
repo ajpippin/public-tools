@@ -151,33 +151,46 @@ struct Target {
 
 pub fn run() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
-    // config and examples have to work when the configuration is missing or
-    // broken. When it loads, they wait for alias expansion like the others, so
-    // that an alias such as "config edit" takes effect.
-    let early = match Cli::try_parse_from(&args) {
-        Ok(cli) if matches!(cli.command, Action::Config { .. } | Action::Examples) => Some(cli),
-        Err(error) if !error.use_stderr() => error.exit(),
-        _ => None,
-    };
+    let first = Cli::try_parse_from(&args);
+    if let Err(error) = &first
+        && !error.use_stderr()
+    {
+        error.exit();
+    }
+    // Found once, so that config print and edit use the file that the aliases
+    // came from, even if an alias adds a --config of its own.
     let path = match config_argument(&args) {
-        Some(path) => path,
-        None => config::default_path()?,
+        Some(path) => Ok(path),
+        None => config::default_path(),
     };
-    let loaded = if path.exists() {
-        config::load(&path)
-    } else {
-        Err(anyhow!("{}", missing_config(&path)))
+    let loaded = match &path {
+        Ok(path) if path.exists() => config::load(path),
+        Ok(path) => Err(anyhow!("{}", missing_config(path))),
+        Err(error) => Err(anyhow!("{error:#}")),
     };
-    let settings = match (loaded, early) {
+    // config and examples have to work when the configuration is missing or
+    // broken, or can't even be located. When it loads, they wait for alias
+    // expansion like the others, so that an alias such as "config edit" takes
+    // effect.
+    let settings = match (loaded, first) {
         (Ok(settings), _) => settings,
-        (Err(_), Some(cli)) => {
-            without_settings(&cli)?;
-            return Ok(());
+        (Err(error), Ok(cli)) => {
+            if without_settings(&cli, &path)? {
+                return Ok(());
+            }
+            return Err(error);
         }
-        (Err(error), None) => return Err(error),
+        // With no configuration there are no aliases, so a mistake in these
+        // commands is a usage error rather than a configuration one.
+        (Err(error), Err(usage)) => {
+            if matches!(command_word(&args), Some("config" | "examples")) {
+                usage.exit();
+            }
+            return Err(error);
+        }
     };
     let cli = Cli::parse_from(protect_video_ids(expand_aliases(args, &settings.aliases)));
-    if without_settings(&cli)? {
+    if without_settings(&cli, &path)? {
         return Ok(());
     }
     let scratch = tempfile::tempdir().context("create temporary directory")?;
@@ -211,9 +224,25 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
+// The first word that isn't --config or its value: the command, unless it is an
+// alias.
+fn command_word(args: &[OsString]) -> Option<&str> {
+    let mut words = args.iter().skip(1);
+    while let Some(word) = words.next() {
+        let word = word.to_str()?;
+        if word == "--config" {
+            words.next();
+        } else if !word.starts_with("--config=") {
+            return Some(word);
+        }
+    }
+    None
+}
+
 // Runs the commands that need no usable configuration, so that they work when
-// the file is broken, and returns false for the others.
-fn without_settings(cli: &Cli) -> Result<bool> {
+// the file is broken, and returns false for the others. Only config print and
+// edit use the path.
+fn without_settings(cli: &Cli, path: &Result<PathBuf>) -> Result<bool> {
     let command = match &cli.command {
         Action::Examples => {
             print!("{EXAMPLES}");
@@ -227,18 +256,15 @@ fn without_settings(cli: &Cli) -> Result<bool> {
         print!("{}", config::STARTER);
         return Ok(true);
     }
-    let path = match &cli.config {
-        Some(path) => path.clone(),
-        None => config::default_path()?,
-    };
+    let path = path.as_ref().map_err(|error| anyhow!("{error:#}"))?;
     if !path.exists() {
-        bail!("{}", missing_config(&path));
+        bail!("{}", missing_config(path));
     }
     match command {
         ConfigAction::Print => std::io::stdout()
-            .write_all(&show_config(&path)?)
+            .write_all(&show_config(path)?)
             .context("write to stdout")?,
-        _ => edit_config(&path)?,
+        _ => edit_config(path)?,
     }
     Ok(true)
 }
@@ -307,7 +333,7 @@ fn editor(
 // arguments. A leading ~/ in the program is the home directory.
 fn editor_words(text: &str) -> Vec<String> {
     let whole = expand_tilde(text.trim());
-    if whole.contains('/') && Path::new(&whole).is_file() {
+    if whole.contains(std::path::is_separator) && Path::new(&whole).is_file() {
         return vec![whole];
     }
     let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
@@ -326,7 +352,7 @@ fn expand_tilde(program: &str) -> String {
 const DEFAULT_PATH: &str = "/usr/bin:/bin";
 
 fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
-    if program.contains('/') {
+    if program.contains(std::path::is_separator) {
         return executable(Path::new(program));
     }
     let path = path.unwrap_or(DEFAULT_PATH.as_ref());
@@ -340,9 +366,20 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
+// Elsewhere, such as on Windows, a program may also be named without one of the
+// PATHEXT extensions, such as .exe.
 #[cfg(not(unix))]
 fn executable(path: &Path) -> bool {
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
     path.is_file()
+        || extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .any(|extension| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(extension);
+                Path::new(&name).is_file()
+            })
 }
 
 // With both the video and the audio wanted, the audio comes from the
@@ -1153,12 +1190,14 @@ mod tests {
         assert_eq!(show_config(&path).unwrap(), expected);
     }
 
+    #[cfg(unix)]
     fn write_program(path: &Path, mode: u32) {
         use std::os::unix::fs::PermissionsExt;
         fs::write(path, "").unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn editor_must_be_executable() {
         let dir = tempfile::tempdir().unwrap();
@@ -1171,12 +1210,14 @@ mod tests {
         assert!(error.to_string().starts_with("editor not found: VISUAL"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn without_path_editors_come_from_the_default_path() {
         assert!(found("sh", None));
         assert!(!found("no-such-editor", None));
     }
 
+    #[cfg(unix)]
     fn chosen(
         visual: Option<&str>,
         editor_var: Option<&str>,
@@ -1193,6 +1234,7 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn editor_prefers_visual_then_editor_then_vim_then_vi() {
         let all = ["ed", "nano", "vim", "vi"];
@@ -1205,6 +1247,7 @@ mod tests {
         assert_eq!(chosen(None, None, &["vi"]).unwrap(), ["vi"]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn editor_set_but_not_found_is_an_error() {
         let error = chosen(Some("ed"), Some("nano"), &["nano", "vi"]).unwrap_err();
@@ -1215,6 +1258,7 @@ mod tests {
         assert!(error.to_string().starts_with("no editor found"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn editor_rejects_a_value_that_is_not_utf8() {
         use std::os::unix::ffi::OsStringExt;
@@ -1222,6 +1266,7 @@ mod tests {
         assert!(error.to_string().starts_with("VISUAL is not valid UTF-8"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn editor_path_may_contain_spaces() {
         let dir = tempfile::tempdir().unwrap();
@@ -1247,6 +1292,24 @@ mod tests {
             ]
         );
         assert_eq!(editor_words("ed ~/x"), ["ed", "~/x"]);
+    }
+
+    #[test]
+    fn command_word_skips_the_config_option() {
+        let word = |args: &[&str]| {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            command_word(&args).map(String::from)
+        };
+        assert_eq!(word(&["ytd", "config", "show"]).as_deref(), Some("config"));
+        assert_eq!(
+            word(&["ytd", "--config", "x.toml", "examples"]).as_deref(),
+            Some("examples")
+        );
+        assert_eq!(
+            word(&["ytd", "--config=x.toml", "get"]).as_deref(),
+            Some("get")
+        );
+        assert_eq!(word(&["ytd", "--config", "x.toml"]), None);
     }
 
     #[test]

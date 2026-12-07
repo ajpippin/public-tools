@@ -87,8 +87,9 @@ works without a configuration file.
 - `config print`, or `config` alone, prints the file's path as a `# path` line,
   then a blank line, then the file's contents.
 - `config init` prints a default configuration file to stdout, with every
-  setting commented out. It neither reads nor writes the configuration, so it
-  works when the file is missing or broken, as do `--help` and `--version`.
+  setting commented out. It never writes the configuration, and it works when
+  the file is missing or broken, as do `examples`, `--help` and `--version`.
+  When the file loads, its aliases are expanded first, as for every command.
 - `config edit` opens the file with `$VISUAL`, or else `$EDITOR`, or else the
   first of `vim` and `vi` that it finds. `$VISUAL` and `$EDITOR` can include
   options, such as `code -w`: a value is split on whitespace unless all of it
@@ -100,7 +101,8 @@ works without a configuration file.
 `config print` and `config edit` don't parse the file, so they work when it is
 broken, but they stop with the same error as other commands when it is missing.
 Aliases come from the file, so a broken file has none: type the command itself,
-such as `ytd config edit`, rather than an alias for it.
+such as `ytd config edit`, rather than an alias for it. They print and edit the
+file that was loaded, even when an alias for them adds `--config`.
 
 Anything after `--` goes to yt-dlp unchanged, after the configured `extra_args`:
 
