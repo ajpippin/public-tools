@@ -1,11 +1,12 @@
 use crate::config::{self, Config};
 use crate::transcript;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -150,20 +151,31 @@ struct Target {
 
 pub fn run() -> Result<()> {
     let args: Vec<OsString> = env::args_os().collect();
-    // These have to work when the configuration is missing or broken.
-    match Cli::try_parse_from(&args) {
-        Ok(cli) if without_settings(&cli)? => return Ok(()),
+    // config and examples have to work when the configuration is missing or
+    // broken. When it loads, they wait for alias expansion like the others, so
+    // that an alias such as "config edit" takes effect.
+    let early = match Cli::try_parse_from(&args) {
+        Ok(cli) if matches!(cli.command, Action::Config { .. } | Action::Examples) => Some(cli),
         Err(error) if !error.use_stderr() => error.exit(),
-        _ => {}
-    }
+        _ => None,
+    };
     let path = match config_argument(&args) {
         Some(path) => path,
         None => config::default_path()?,
     };
-    if !path.exists() {
-        bail!("{}", missing_config(&path));
-    }
-    let settings = config::load(&path)?;
+    let loaded = if path.exists() {
+        config::load(&path)
+    } else {
+        Err(anyhow!("{}", missing_config(&path)))
+    };
+    let settings = match (loaded, early) {
+        (Ok(settings), _) => settings,
+        (Err(_), Some(cli)) => {
+            without_settings(&cli)?;
+            return Ok(());
+        }
+        (Err(error), None) => return Err(error),
+    };
     let cli = Cli::parse_from(protect_video_ids(expand_aliases(args, &settings.aliases)));
     if without_settings(&cli)? {
         return Ok(());
@@ -223,20 +235,23 @@ fn without_settings(cli: &Cli) -> Result<bool> {
         bail!("{}", missing_config(&path));
     }
     match command {
-        ConfigAction::Print => print!("{}", show_config(&path)?),
+        ConfigAction::Print => std::io::stdout()
+            .write_all(&show_config(&path)?)
+            .context("write to stdout")?,
         _ => edit_config(&path)?,
     }
     Ok(true)
 }
 
-fn show_config(path: &Path) -> Result<String> {
-    let text = fs::read_to_string(path).with_context(|| format!("read config {:?}", path))?;
-    let newline = if text.is_empty() || text.ends_with('\n') {
-        ""
-    } else {
-        "\n"
-    };
-    Ok(format!("# {}\n\n{text}{newline}", path.display()))
+// The contents go out as they are, so that a file that isn't UTF-8 still prints.
+fn show_config(path: &Path) -> Result<Vec<u8>> {
+    let contents = fs::read(path).with_context(|| format!("read config {:?}", path))?;
+    let mut shown = format!("# {}\n\n", path.display()).into_bytes();
+    shown.extend_from_slice(&contents);
+    if contents.last().is_some_and(|byte| *byte != b'\n') {
+        shown.push(b'\n');
+    }
+    Ok(shown)
 }
 
 fn edit_config(path: &Path) -> Result<()> {
@@ -307,11 +322,27 @@ fn expand_tilde(program: &str) -> String {
     }
 }
 
+// Without PATH, the search uses the same default path that execvp does.
+const DEFAULT_PATH: &str = "/usr/bin:/bin";
+
 fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
     if program.contains('/') {
-        return Path::new(program).is_file();
+        return executable(Path::new(program));
     }
-    path.is_some_and(|path| env::split_paths(path).any(|dir| dir.join(program).is_file()))
+    let path = path.unwrap_or(DEFAULT_PATH.as_ref());
+    env::split_paths(path).any(|dir| executable(&dir.join(program)))
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(path: &Path) -> bool {
+    path.is_file()
 }
 
 // With both the video and the audio wanted, the audio comes from the
@@ -1116,11 +1147,34 @@ mod tests {
     fn show_config_heads_the_contents_with_the_path() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ytd.toml");
-        fs::write(&path, "extra_args = []").unwrap();
-        assert_eq!(
-            show_config(&path).unwrap(),
-            format!("# {}\n\nextra_args = []\n", path.display())
-        );
+        fs::write(&path, b"extra_args = [] # \xe9").unwrap();
+        let mut expected = format!("# {}\n\n", path.display()).into_bytes();
+        expected.extend_from_slice(b"extra_args = [] # \xe9\n");
+        assert_eq!(show_config(&path).unwrap(), expected);
+    }
+
+    fn write_program(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn editor_must_be_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        write_program(&dir.path().join("vim"), 0o644);
+        write_program(&dir.path().join("vi"), 0o755);
+        let path = Some(dir.path().as_os_str().to_owned());
+        assert_eq!(editor(None, None, path).unwrap(), ["vi"]);
+        let vim = dir.path().join("vim");
+        let error = editor(Some(vim.as_os_str().to_owned()), None, None).unwrap_err();
+        assert!(error.to_string().starts_with("editor not found: VISUAL"));
+    }
+
+    #[test]
+    fn without_path_editors_come_from_the_default_path() {
+        assert!(found("sh", None));
+        assert!(!found("no-such-editor", None));
     }
 
     fn chosen(
@@ -1130,7 +1184,7 @@ mod tests {
     ) -> Result<Vec<String>> {
         let dir = tempfile::tempdir().unwrap();
         for program in programs {
-            fs::write(dir.path().join(program), "").unwrap();
+            write_program(&dir.path().join(program), 0o755);
         }
         editor(
             visual.map(OsString::from),
@@ -1172,7 +1226,7 @@ mod tests {
     fn editor_path_may_contain_spaces() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("My Editor");
-        fs::write(&program, "").unwrap();
+        write_program(&program, 0o755);
         let text = program.to_str().unwrap();
         assert_eq!(
             editor(Some(text.into()), None, None).unwrap(),

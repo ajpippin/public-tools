@@ -99,6 +99,8 @@ works without a configuration file.
 
 `config print` and `config edit` don't parse the file, so they work when it is
 broken, but they stop with the same error as other commands when it is missing.
+Aliases come from the file, so a broken file has none: type the command itself,
+such as `ytd config edit`, rather than an alias for it.
 
 Anything after `--` goes to yt-dlp unchanged, after the configured `extra_args`:
 

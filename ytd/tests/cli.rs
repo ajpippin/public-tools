@@ -688,12 +688,14 @@ fn config_reports_a_missing_config() {
 #[test]
 fn config_edit_uses_visual_first() {
     let fixture = fixture();
-    let visual = fixture.editor("visual");
-    let editor = fixture.editor("editor");
+    fixture.editor("visual");
+    fixture.editor("editor");
+    // By name on the fixture's PATH, so that a temporary directory with a space
+    // in its path can't split the program.
     fixture
         .edit()
-        .env("VISUAL", format!("{} -w", visual.display()))
-        .env("EDITOR", &editor)
+        .env("VISUAL", "visual -w")
+        .env("EDITOR", "editor")
         .assert()
         .success();
     let recorded = std::fs::read_to_string(fixture.dir.path().join("visual.args")).unwrap();
@@ -737,6 +739,18 @@ fn config_edit_without_an_editor_is_an_error() {
         .failure()
         .stderr(predicate::str::contains("no editor found"));
     assert_eq!(std::fs::read_to_string(&fixture.config).unwrap(), before);
+}
+
+#[test]
+fn alias_may_replace_a_config_command() {
+    let fixture = fixture();
+    fixture.add_config("[aliases]\n\"config print\" = \"examples\"\n");
+    fixture
+        .run()
+        .args(["config", "print"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("Examples of saving files"));
 }
 
 #[test]
