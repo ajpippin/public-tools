@@ -240,13 +240,11 @@ fn show_config(path: &Path) -> Result<String> {
 }
 
 fn edit_config(path: &Path) -> Result<()> {
-    let Some(mut editor) = editor(
+    let mut editor = editor(
         env::var_os("VISUAL"),
         env::var_os("EDITOR"),
         env::var_os("PATH"),
-    ) else {
-        bail!("no editor found: set VISUAL or EDITOR, or install vim or vi");
-    };
+    )?;
     let program = editor.remove(0);
     let status = Command::new(&program)
         .args(editor)
@@ -259,29 +257,54 @@ fn edit_config(path: &Path) -> Result<()> {
     Ok(())
 }
 
-// The first of $VISUAL, $EDITOR, vim, and vi whose program can be found, split
-// on whitespace into the program and its arguments.
+// The program and arguments from $VISUAL, or else $EDITOR, or else vim or vi.
+// A variable that is set but can't be used is an error rather than skipped, so
+// that the editor someone chose is never silently replaced.
 fn editor(
     visual: Option<OsString>,
     editor: Option<OsString>,
     path: Option<OsString>,
-) -> Option<Vec<String>> {
-    [visual, editor]
+) -> Result<Vec<String>> {
+    let path = path.as_deref();
+    for (name, value) in [("VISUAL", visual), ("EDITOR", editor)] {
+        let Some(value) = value else { continue };
+        let Some(text) = value.to_str() else {
+            bail!("{name} is not valid UTF-8: {value:?}");
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let words = editor_words(text);
+        if !found(&words[0], path) {
+            bail!("editor not found: {name} is {text:?}");
+        }
+        return Ok(words);
+    }
+    ["vim", "vi"]
         .into_iter()
-        .flatten()
-        .filter_map(|value| value.into_string().ok())
-        .chain(["vim".into(), "vi".into()])
-        .map(|value| {
-            value
-                .split_whitespace()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        })
-        .find(|words| {
-            words
-                .first()
-                .is_some_and(|program| found(program, path.as_deref()))
-        })
+        .find(|program| found(program, path))
+        .map(|program| vec![program.to_string()])
+        .context("no editor found: set VISUAL or EDITOR, or install vim or vi")
+}
+
+// A value that names a file as a whole is the program, so that its path may
+// contain spaces. Otherwise it is split on whitespace into the program and its
+// arguments. A leading ~/ in the program is the home directory.
+fn editor_words(text: &str) -> Vec<String> {
+    let whole = expand_tilde(text.trim());
+    if whole.contains('/') && Path::new(&whole).is_file() {
+        return vec![whole];
+    }
+    let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
+    words[0] = expand_tilde(&words[0]);
+    words
+}
+
+fn expand_tilde(program: &str) -> String {
+    match (program.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => program.to_string(),
+    }
 }
 
 fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
@@ -1104,7 +1127,7 @@ mod tests {
         visual: Option<&str>,
         editor_var: Option<&str>,
         programs: &[&str],
-    ) -> Option<Vec<String>> {
+    ) -> Result<Vec<String>> {
         let dir = tempfile::tempdir().unwrap();
         for program in programs {
             fs::write(dir.path().join(program), "").unwrap();
@@ -1129,9 +1152,47 @@ mod tests {
     }
 
     #[test]
-    fn editor_skips_programs_that_are_not_found() {
-        assert_eq!(chosen(Some("ed"), Some("nano"), &["vi"]).unwrap(), ["vi"]);
-        assert_eq!(chosen(Some("ed"), None, &[]), None);
+    fn editor_set_but_not_found_is_an_error() {
+        let error = chosen(Some("ed"), Some("nano"), &["nano", "vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: VISUAL is \"ed\"");
+        let error = chosen(Some("  "), Some("vim"), &["vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: EDITOR is \"vim\"");
+        let error = chosen(None, None, &[]).unwrap_err();
+        assert!(error.to_string().starts_with("no editor found"));
+    }
+
+    #[test]
+    fn editor_rejects_a_value_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let error = editor(Some(OsString::from_vec(vec![0xff])), None, None).unwrap_err();
+        assert!(error.to_string().starts_with("VISUAL is not valid UTF-8"));
+    }
+
+    #[test]
+    fn editor_path_may_contain_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("My Editor");
+        fs::write(&program, "").unwrap();
+        let text = program.to_str().unwrap();
+        assert_eq!(
+            editor(Some(text.into()), None, None).unwrap(),
+            [text.to_string()]
+        );
+    }
+
+    #[test]
+    fn editor_words_expand_a_leading_tilde() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            editor_words("~/bin/no-such-editor -w"),
+            [
+                home.join("bin/no-such-editor")
+                    .to_string_lossy()
+                    .into_owned(),
+                "-w".to_string()
+            ]
+        );
+        assert_eq!(editor_words("ed ~/x"), ["ed", "~/x"]);
     }
 
     #[test]

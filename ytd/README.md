@@ -89,10 +89,13 @@ works without a configuration file.
 - `config init` prints a default configuration file to stdout, with every
   setting commented out. It neither reads nor writes the configuration, so it
   works when the file is missing or broken, as do `--help` and `--version`.
-- `config edit` opens the file in the first editor it finds of `$VISUAL`,
-  `$EDITOR`, `vim`, and `vi`. `$VISUAL` and `$EDITOR` are split on whitespace,
-  so they can include options, such as `code -w`. It stops with an error if none
-  of them is found, or if the editor fails.
+- `config edit` opens the file with `$VISUAL`, or else `$EDITOR`, or else the
+  first of `vim` and `vi` that it finds. `$VISUAL` and `$EDITOR` can include
+  options, such as `code -w`: a value is split on whitespace unless all of it
+  names a file, so an editor's path can contain spaces. A leading `~/` is the
+  home directory. If `$VISUAL` or `$EDITOR` is set but its program isn't
+  found, `config edit` stops with an error rather than use another editor. It
+  also stops with an error if no editor is found, or if the editor fails.
 
 `config print` and `config edit` don't parse the file, so they work when it is
 broken, but they stop with the same error as other commands when it is missing.

@@ -25,9 +25,10 @@ timestamps, Git updates, and optional GPG-encrypted topics.
 
 ### `ytd`
 
-Wraps yt-dlp with two commands: `get` downloads videos or audio using a
-configured directory, file name template, and default options, and `list` shows
-the videos in a playlist or channel without downloading them.
+Wraps yt-dlp. `get` downloads videos, audio, or transcripts using a configured
+directory, file name template, and default options, and `list` shows the videos
+in a playlist or channel without downloading them. `examples` shows example
+`get` commands, and `config` prints, creates, or edits the configuration.
 
 Each tool has its own README with its complete command and configuration
 reference.
@@ -125,8 +126,8 @@ rewritten during startup. Each tool also supports its environment-variable and
 `--config` overrides.
 
 `ytd` uses TOML. It doesn't create its file:
-it stops with an error when the file is missing, and `ytd init` prints a default
-configuration to create it from.
+it stops with an error when the file is missing, and `ytd config init` prints a
+default configuration to create it from.
 
 ## Clean
 

@@ -673,7 +673,11 @@ fn config_works_with_a_broken_config() {
 fn config_reports_a_missing_config() {
     let dir = tempfile::tempdir().unwrap();
     for args in [&["config"][..], &["config", "edit"]] {
+        // No real editor can run, even if the check for the file fails.
         ytd(dir.path())
+            .env_remove("VISUAL")
+            .env_remove("EDITOR")
+            .env("PATH", dir.path())
             .args(args)
             .assert()
             .failure()
@@ -702,16 +706,25 @@ fn config_edit_uses_visual_first() {
 #[test]
 fn config_edit_falls_back_to_editor_then_vim_then_vi() {
     let fixture = fixture();
-    let args = |name: &str| fixture.dir.path().join(format!("{name}.args"));
+    // The editors that ran, each removing its record so that the next run starts
+    // without one.
+    let ran = || {
+        ["editor", "vim", "vi"]
+            .into_iter()
+            .filter(|name| {
+                std::fs::remove_file(fixture.dir.path().join(format!("{name}.args"))).is_ok()
+            })
+            .collect::<Vec<_>>()
+    };
     fixture.editor("vi");
     fixture.edit().assert().success();
-    assert!(args("vi").exists());
+    assert_eq!(ran(), ["vi"]);
     fixture.editor("vim");
     fixture.edit().assert().success();
-    assert!(args("vim").exists());
+    assert_eq!(ran(), ["vim"]);
     fixture.editor("editor");
     fixture.edit().env("EDITOR", "editor").assert().success();
-    assert!(args("editor").exists());
+    assert_eq!(ran(), ["editor"]);
 }
 
 #[test]
@@ -720,11 +733,25 @@ fn config_edit_without_an_editor_is_an_error() {
     let before = std::fs::read_to_string(&fixture.config).unwrap();
     fixture
         .edit()
-        .env("VISUAL", "no-such-editor")
         .assert()
         .failure()
         .stderr(predicate::str::contains("no editor found"));
     assert_eq!(std::fs::read_to_string(&fixture.config).unwrap(), before);
+}
+
+#[test]
+fn config_edit_does_not_replace_a_missing_visual() {
+    let fixture = fixture();
+    fixture.editor("vi");
+    fixture
+        .edit()
+        .env("VISUAL", "no-such-editor -w")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "editor not found: VISUAL is \"no-such-editor -w\"",
+        ));
+    assert!(!fixture.dir.path().join("vi.args").exists());
 }
 
 #[test]
