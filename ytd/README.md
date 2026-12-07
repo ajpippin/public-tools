@@ -28,9 +28,10 @@ ytd examples
 ytd --version
 ```
 
-Every command accepts `--config FILE`. `--version` prints the Git tag on the
+Every command accepts `--config FILE`. `--version` prints the release on the
 commit that was built (or `dev`) and the 7-character commit SHA, such as
-`ytd dev aa1af73`.
+`ytd v1.0 aa1af73`. A release is a Git tag such as `ytd-v1.0`, shown without
+its `ytd-` prefix; other tools' tags are ignored.
 
 `get` downloads each URL. `--dir` replaces the configured download directory.
 `--type` chooses what to save, and takes one or more of these, separated by

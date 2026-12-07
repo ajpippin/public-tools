@@ -109,6 +109,8 @@
   it in `$VISUAL`, `$EDITOR`, `vim`, or `vi`.
 - Removed `ytd init`, which `ytd config init` replaces.
 - Added `ytd examples`, which prints example `get` commands for each format.
+- Released `ytd` 1.0, tagged `ytd-v1.0`. `--version` shows only `ytd-v*` tags,
+  without the prefix.
 
 ## Configuration lookup
 

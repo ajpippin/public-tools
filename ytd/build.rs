@@ -11,7 +11,11 @@ fn output(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
-    let tag = output(&["describe", "--tags", "--exact-match"]).unwrap_or_else(|| "dev".into());
+    // Other tools share the repository, so only ytd's own tags, such as
+    // ytd-v1.0, count, and --version shows them without the prefix.
+    let tag = output(&["describe", "--tags", "--exact-match", "--match", "ytd-v*"])
+        .and_then(|tag| tag.strip_prefix("ytd-").map(String::from))
+        .unwrap_or_else(|| "dev".into());
     let sha = output(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".into());
     println!("cargo:rustc-env=YTD_GIT_TAG={tag}");
     println!("cargo:rustc-env=YTD_GIT_SHA={sha}");
