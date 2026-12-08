@@ -6,5 +6,5 @@ gpg_binary: gpg
 gpg_recipients:
   - andy@example.com
 aliases:
-  q: search
+  s: search
   p: print

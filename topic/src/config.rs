@@ -30,7 +30,7 @@ fn default_gpg() -> String {
     "gpg".into()
 }
 pub fn default_aliases() -> BTreeMap<String, String> {
-    BTreeMap::from([("p".into(), "print".into()), ("q".into(), "search".into())])
+    BTreeMap::from([("p".into(), "print".into()), ("s".into(), "search".into())])
 }
 
 pub fn default_path() -> Result<PathBuf> {
@@ -158,7 +158,7 @@ pub fn initialize(path: &Path) -> Result<bool> {
 # gpg_recipients:\n\
 #   - {}\n\
 # aliases:\n\
-#   q: search\n\
+#   s: search\n\
 #   p: print\n",
         settings.author_name, settings.author_email, recipients
     );
@@ -195,9 +195,7 @@ pub fn expand_home(path: PathBuf) -> Result<PathBuf> {
 }
 
 fn validate_aliases(path: &Path, aliases: &BTreeMap<String, String>) -> Result<()> {
-    let commands = [
-        "edit", "init", "list", "print", "search", "sections", "version",
-    ];
+    let commands = ["config", "edit", "list", "print", "search", "sections"];
     for (alias, command) in aliases {
         if alias.trim().is_empty() || alias.chars().any(char::is_whitespace) {
             bail!("config {:?} has invalid alias {alias:?}", path);
