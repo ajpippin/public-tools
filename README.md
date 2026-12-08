@@ -48,6 +48,10 @@ make check     # lint, then test
 # Run tests under cargo-llvm-cov and write coverage/<tool>.lcov
 make coverage
 
+# Build Linux amd64, Linux arm64 and macOS universal binaries in Docker,
+# into dist/<tool>/<tool>-<platform>
+make cross
+
 # Operate on one tool
 make build TOOL=topic
 make test TOOL=template
@@ -61,6 +65,14 @@ Release builds use Cargo's standard optimized release profile.
 
 `coverage` requires `cargo-llvm-cov` and the `llvm-tools-preview` rustup
 component.
+
+`cross` requires Docker with buildx. It builds with `cross.Dockerfile`, on a
+buildx builder named `multiplatform` (or `BUILDER=name`) that it creates the
+first time. Everything compiles on the machine's own architecture and
+cross-compiles to each platform with
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), so nothing runs
+under emulation. The Linux binaries are statically linked against musl and run
+on any distribution. The macOS binaries run on both Apple Silicon and Intel.
 
 ## Continuous integration
 
@@ -132,7 +144,7 @@ default configuration to create it from.
 ## Clean
 
 ```sh
-# Remove build artifacts for every tool
+# Remove build artifacts, coverage and dist/ for every tool
 make clean
 
 # Remove build artifacts for one tool

@@ -1,0 +1,6 @@
+# The build context for cross.Dockerfile. .git stays: build.rs reads it.
+**/target/
+/coverage/
+/dist/
+/.trivycache/
+/.scannerwork/
