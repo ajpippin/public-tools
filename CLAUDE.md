@@ -18,6 +18,7 @@ make lint [TOOL=topic]      # rustfmt --check, then Clippy with -D warnings
 make test [TOOL=topic]
 make check [TOOL=topic]     # lint, then test
 make coverage [TOOL=topic]  # needs cargo-llvm-cov and llvm-tools-preview
+make cross [TOOL=topic]     # Docker buildx: dist/<tool>/<tool>-{linux-amd64,linux-arm64,macos-universal}
 ```
 
 Run a single test, or only the integration tests:

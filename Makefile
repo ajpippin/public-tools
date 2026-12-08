@@ -2,18 +2,23 @@ CARGO ?= cargo
 TOOLS := $(sort $(patsubst %/Cargo.toml,%,$(wildcard */Cargo.toml)))
 SELECTED_TOOLS := $(if $(strip $(TOOL)),$(TOOL),$(TOOLS))
 COVERAGE_DIR ?= coverage
+DOCKER ?= docker
+DIST_DIR ?= dist
+BUILDER ?= multiplatform
 
 .DEFAULT_GOAL := build
 
-.PHONY: all build install lint test coverage check clean list help validate
+.PHONY: all build install lint test coverage check cross clean list help validate
 
 all: build
 
 help:
-	@echo "Usage: make [build|install|lint|test|coverage|check|clean|list] [TOOL=name]"
+	@echo "Usage: make [build|install|lint|test|coverage|check|cross|clean|list] [TOOL=name]"
 	@echo
 	@echo "Without TOOL, targets operate on every discovered Rust tool."
 	@echo "coverage writes one LCOV report per tool to $(COVERAGE_DIR)/<tool>.lcov."
+	@echo "cross builds Linux amd64, Linux arm64 and macOS universal binaries in"
+	@echo "Docker, to $(DIST_DIR)/<tool>/<tool>-<platform>."
 
 list:
 	@for tool in $(TOOLS); do echo "$$tool"; done
@@ -68,10 +73,26 @@ coverage: validate
 		$(CARGO) llvm-cov report --manifest-path "$$tool/Cargo.toml" --summary-only; \
 	done
 
+# Builds each tool for Linux amd64, Linux arm64 and macOS (universal) with
+# Docker buildx and cross.Dockerfile, into $(DIST_DIR)/<tool>/. Creates the
+# $(BUILDER) builder the first time.
+cross: validate
+	@set -eu; \
+	$(DOCKER) buildx inspect "$(BUILDER)" >/dev/null 2>&1 || \
+		$(DOCKER) buildx create --name "$(BUILDER)" --driver docker-container \
+			--platform linux/arm64,linux/amd64 --bootstrap; \
+	for tool in $(SELECTED_TOOLS); do \
+		echo "cross  $$tool"; \
+		rm -rf "$(DIST_DIR)/$$tool"; \
+		$(DOCKER) buildx build --builder "$(BUILDER)" --file cross.Dockerfile \
+			--build-arg TOOL="$$tool" \
+			--output "type=local,dest=$(DIST_DIR)/$$tool" .; \
+	done
+
 clean: validate
 	@set -eu; \
 	for tool in $(SELECTED_TOOLS); do \
 		echo "clean  $$tool"; \
 		$(CARGO) clean --manifest-path "$$tool/Cargo.toml"; \
 	done; \
-	rm -rf "$(COVERAGE_DIR)"
+	rm -rf "$(COVERAGE_DIR)" "$(DIST_DIR)"

@@ -122,3 +122,10 @@
 
 - Renamed the top-level `.makefile` to `Makefile`, so `make` works without `-f`.
   The per-tool `.makefile` files are unchanged.
+
+## Cross-platform builds
+
+- Added `make cross`, which builds every tool (or `TOOL`) for Linux amd64, Linux
+  arm64 and macOS universal with Docker buildx and `cargo-zigbuild`, into
+  `dist/<tool>/`. It uses `cross.Dockerfile` and creates the `multiplatform`
+  builder the first time.
