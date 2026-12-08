@@ -139,3 +139,12 @@
   set variable's program or any editor can't be found.
 - Removed the `topic version` command; `topic --version` remains. Made `s` the
   default alias for `search`, in place of `q`.
+
+## Shared code
+
+- Added `common`, the `tools-common` library crate, which every tool uses as a
+  path dependency. It holds the configuration-file lookup, `--config`
+  detection, `~` expansion, `config print` output, and editor selection, which
+  had been copied between tools and failed SonarQube's duplication check.
+  `make install` and `make cross` skip it; lint, test, coverage, CI and
+  SonarQube include it.

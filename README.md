@@ -36,7 +36,9 @@ reference.
 ## Build and test
 
 The top-level `Makefile` automatically discovers Rust tools in this
-directory.
+directory. `common` is a library that the tools share, not a tool: `build`,
+`lint`, `test`, `coverage` and `clean` include it, and `install` and `cross`
+skip it.
 
 ```sh
 # Build, lint, or test every tool

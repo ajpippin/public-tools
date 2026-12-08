@@ -1,11 +1,11 @@
 # CI on every push to every branch: lint, test & coverage, with Trivy
 # alongside it, then SonarQube once both have passed.
 #
-# The four tools are independent crates with no Cargo workspace, so the
-# top-level makefile runs each step once per tool. It finds the tools
-# through */Cargo.toml; this file doesn't, so a new tool must be added
-# to the target-directory cache below and to the coverage check in the
-# SonarQube job.
+# The four tools and the common library they share are separate crates
+# with no Cargo workspace, so the top-level makefile runs each step once
+# per crate. It finds them through */Cargo.toml; this file doesn't, so a
+# new crate must be added to the target-directory cache below and to the
+# coverage check in the SonarQube job.
 #
 # Every job runs in a container, on GitHub-hosted ubuntu-latest unless
 # the RUNS_ON variable names other runners as JSON, e.g.
@@ -46,6 +46,7 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: |
+            common/target
             ollama-shelf/target
             template/target
             topic/target
@@ -134,7 +135,7 @@ jobs:
           # so git refuses it ("dubious ownership") and the secrets scan
           # can't list files with it.
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          for tool in ollama-shelf template topic ytd; do test -s "coverage/$tool.lcov"; done
+          for tool in common ollama-shelf template topic ytd; do test -s "coverage/$tool.lcov"; done
           sonar-scanner \
             -Dsonar.host.url="${SONAR_HOST_URL}" \
             -Dsonar.token="${SONAR_TOKEN}" \

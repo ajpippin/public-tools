@@ -693,6 +693,7 @@ dependencies = [
  "serde",
  "serde_yaml",
  "tempfile",
+ "tools-common",
 ]
 
 [[package]]
@@ -719,6 +720,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.5",
+]
+
+[[package]]
+name = "tools-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
 ]
 
 [[package]]
