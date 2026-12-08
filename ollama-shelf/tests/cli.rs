@@ -2,7 +2,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 #[test]
-fn init_and_list_round_trip() {
+fn config_init_and_list_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/shelves.yaml");
     Command::cargo_bin("ollama-shelf")
@@ -12,6 +12,7 @@ fn init_and_list_round_trip() {
             path.to_str().unwrap(),
             "--hostname",
             "test-host",
+            "config",
             "init",
         ])
         .assert()
@@ -36,7 +37,7 @@ fn init_and_list_round_trip() {
 }
 
 #[test]
-fn init_refuses_to_overwrite() {
+fn config_init_refuses_to_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("shelves.yaml");
     let args = [
@@ -44,6 +45,7 @@ fn init_refuses_to_overwrite() {
         path.to_str().unwrap(),
         "--hostname",
         "test-host",
+        "config",
         "init",
     ];
     Command::cargo_bin("ollama-shelf")
@@ -126,6 +128,18 @@ impl Fixture {
                 "devbox",
             ]);
         command
+    }
+
+    /// A scripted editor that appends a line to the file it is given.
+    fn editor(&self) -> std::path::PathBuf {
+        let path = self.dir.path().join("bin/editor");
+        std::fs::write(&path, "#!/bin/sh\necho '# edited' >> \"$1\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
     }
 
     fn calls(&self) -> String {
@@ -397,4 +411,90 @@ fn bench_rejects_zero_durations() {
         .failure()
         .stdout(predicate::str::contains("zero timing duration"));
     server.join().unwrap();
+}
+
+#[test]
+fn init_is_now_config_init() {
+    Fixture::new(&[])
+        .command()
+        .arg("init")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unrecognized subcommand"));
+}
+
+#[test]
+fn config_prints_location_and_contents_by_default() {
+    let fixture = Fixture::new(&[]);
+    let path = fixture.dir.path().join("shelves.yaml");
+    let expected = format!("# {}\n\n{SHELF}", path.display());
+    for args in [&["config"][..], &["config", "print"]] {
+        fixture
+            .command()
+            .args(args)
+            .assert()
+            .success()
+            .stdout(expected.clone());
+    }
+}
+
+#[test]
+fn config_print_creates_a_missing_config_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shelves.yaml");
+    Command::cargo_bin("ollama-shelf")
+        .unwrap()
+        .args([
+            "--config",
+            path.to_str().unwrap(),
+            "--hostname",
+            "test-host",
+        ])
+        .arg("config")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("created default configuration"))
+        .stdout(predicate::str::starts_with(format!(
+            "# {}\n\n",
+            path.display()
+        )));
+    assert!(path.exists());
+}
+
+#[test]
+fn config_works_with_a_broken_config() {
+    let fixture = Fixture::new(&[]);
+    let path = fixture.dir.path().join("shelves.yaml");
+    std::fs::write(&path, "hosts: [\n").unwrap();
+    fixture.command().arg("list").assert().failure();
+    fixture
+        .command()
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("hosts: [\n"));
+    fixture
+        .command()
+        .args(["config", "edit"])
+        .env("VISUAL", fixture.editor())
+        .assert()
+        .success();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .ends_with("# edited\n")
+    );
+}
+
+#[test]
+fn config_edit_reports_a_missing_editor() {
+    Fixture::new(&[])
+        .command()
+        .args(["config", "edit"])
+        .env("VISUAL", "no-such-editor")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "editor not found: VISUAL is \"no-such-editor\"",
+        ));
 }

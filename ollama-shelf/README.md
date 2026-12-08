@@ -8,7 +8,7 @@ the current machine's hostname. It is a Rust port of the standalone Go
 
 ```sh
 make -f .makefile install
-ollama-shelf init
+ollama-shelf config init
 ```
 
 `install` builds the release binary and copies it to `$BINDIR`. The current
@@ -35,11 +35,24 @@ If the file is missing, `ollama-shelf` creates it automatically with every
 available setting shown as a commented-out default. Existing files are never
 rewritten during startup.
 
+`config` works with the configuration file:
+
+- `config print`, or `config` alone, prints the file's path as a `# path` line,
+  then a blank line, then the file's contents.
+- `config init` creates the file for the current hostname, and stops with an
+  error if it already exists.
+- `config edit` opens the file with `$VISUAL`, or else `$EDITOR`, or else the
+  first of `vim` and `vi` that is found. If `$VISUAL` or `$EDITOR` is set but
+  its program isn't found, or no editor is found at all, it stops with an error.
+
+Like the other commands, `config print` and `config edit` create a missing file
+first. They don't parse it, so they work when it is broken.
+
 ## Commands
 
 ```text
 ollama-shelf list [shelf|all]
-ollama-shelf init
+ollama-shelf config [print | init | edit]
 ollama-shelf pull [shelf|all]
 ollama-shelf size
 ollama-shelf gc [--yes]

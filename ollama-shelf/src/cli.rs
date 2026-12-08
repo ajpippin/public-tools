@@ -27,8 +27,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Create a starter configuration.
-    Init,
+    /// Show, create, or edit the configuration file.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigAction>,
+    },
     /// List one shelf or all configured shelves.
     List {
         #[arg(default_value = "all")]
@@ -55,6 +58,16 @@ enum Action {
     },
 }
 
+#[derive(Clone, Copy, Debug, Subcommand)]
+enum ConfigAction {
+    /// Show the configuration file's location and contents (the default).
+    Print,
+    /// Create a starter configuration, if there is none.
+    Init,
+    /// Edit the configuration file with $VISUAL, $EDITOR, vim, or vi.
+    Edit,
+}
+
 pub fn run() -> Result<()> {
     let cli = Cli::parse();
     let config = match cli.config {
@@ -72,17 +85,15 @@ pub fn run() -> Result<()> {
 }
 
 fn execute(action: Action, path: &Path, hostname: &str) -> Result<()> {
-    if matches!(action, Action::Init) {
-        config::initialize(path, hostname)?;
-        println!("created {}", path.display());
-        return Ok(());
+    // Before loading, so that a broken configuration can still be shown and
+    // fixed.
+    if let Action::Config { command } = action {
+        return configure(command.unwrap_or(ConfigAction::Print), path, hostname);
     }
-    if config::ensure(path, hostname)? {
-        eprintln!("created default configuration: {}", path.display());
-    }
+    ensure(path, hostname)?;
     let shelf = config::load(path, hostname)?;
     match action {
-        Action::Init => unreachable!(),
+        Action::Config { .. } => unreachable!(),
         Action::List { shelf: requested } => list(&shelf, &requested),
         Action::Pull { shelf: requested } => pull(&shelf, &requested),
         Action::Size => size(&shelf),
@@ -90,6 +101,34 @@ fn execute(action: Action, path: &Path, hostname: &str) -> Result<()> {
         Action::Bench { target } => bench(&shelf, &target),
         Action::Which { task } => which(&shelf, &task.join(" ")),
     }
+}
+
+fn ensure(path: &Path, hostname: &str) -> Result<()> {
+    if config::ensure(path, hostname)? {
+        eprintln!("created default configuration: {}", path.display());
+    }
+    Ok(())
+}
+
+fn configure(command: ConfigAction, path: &Path, hostname: &str) -> Result<()> {
+    match command {
+        ConfigAction::Init => {
+            config::initialize(path, hostname)?;
+            println!("created {}", path.display());
+        }
+        // Like any other command, these create a missing configuration first.
+        ConfigAction::Print => {
+            ensure(path, hostname)?;
+            io::stdout()
+                .write_all(&tools_common::config::show(path)?)
+                .context("write to stdout")?;
+        }
+        ConfigAction::Edit => {
+            ensure(path, hostname)?;
+            tools_common::editor::edit(path)?;
+        }
+    }
+    Ok(())
 }
 
 fn list(shelf: &HostShelf, requested: &str) -> Result<()> {

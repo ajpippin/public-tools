@@ -148,3 +148,10 @@
   had been copied between tools and failed SonarQube's duplication check.
   `make install` and `make cross` skip it; lint, test, coverage, CI and
   SonarQube include it.
+
+## ollama-shelf config
+
+- Added `ollama-shelf config`, with `print` (the default) to show the
+  configuration file's path and contents, `init` (moved from
+  `ollama-shelf init`) to create it, and `edit` to open it, using the shared
+  `common` code, as in `topic` and `ytd`.
