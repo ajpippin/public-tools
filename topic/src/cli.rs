@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::env;
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
@@ -46,8 +47,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Create the configuration file if it does not exist.
-    Init,
+    /// Show, create, or edit the configuration file.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigAction>,
+    },
     /// List topics.
     List { section: Option<String> },
     /// Display one or more topics.
@@ -57,7 +61,7 @@ enum Action {
         topics: Vec<String>,
     },
     /// Search topic metadata.
-    #[command(visible_alias = "q")]
+    #[command(visible_alias = "s")]
     Search {
         #[arg(long = "all", help = "Search complete topic contents")]
         full: bool,
@@ -67,8 +71,16 @@ enum Action {
     Edit { topic: String },
     /// List section topics.
     Sections,
-    /// Print version information.
-    Version,
+}
+
+#[derive(Clone, Copy, Subcommand)]
+enum ConfigAction {
+    /// Show the configuration file's location and contents (the default).
+    Print,
+    /// Create the configuration file if it does not exist.
+    Init,
+    /// Edit the configuration file with $VISUAL, $EDITOR, vim, or vi.
+    Edit,
 }
 
 pub fn run() -> Result<()> {
@@ -83,14 +95,11 @@ pub fn run() -> Result<()> {
         None => config::default_path()?,
     };
     match cli.command {
-        Some(Action::Init) => {
-            if config::initialize(&path)? {
-                println!("Created configuration: {}", path.display());
-            } else {
-                println!("Configuration already exists: {}", path.display());
-            }
+        // Before loading, so that a broken configuration can still be shown
+        // and fixed.
+        Some(Action::Config { command }) => {
+            configure(command.unwrap_or(ConfigAction::Print), &path)?;
         }
-        Some(Action::Version) => println!("{}", version::text()),
         action => {
             let mut settings = config::load(&path)?;
             if let Some(dir) = cli.dir {
@@ -104,34 +113,73 @@ pub fn run() -> Result<()> {
 
 fn resolve_aliases(mut args: Vec<OsString>) -> Result<Vec<OsString>> {
     let path = config_argument(&args).map_or_else(config::default_path, Ok)?;
-    let initializing = args.iter().any(|argument| argument == "init");
-    if !initializing && config::ensure(&path)? {
-        eprintln!("created default configuration: {}", path.display());
-    }
+    // A missing file has no aliases of its own, so the defaults are right
+    // until ensure creates it.
     let aliases = config::load(&path)
         .map(|c| c.aliases)
         .unwrap_or_else(|_| config::default_aliases());
-    let mut command_index = None;
-    let mut index = 1;
-    while index < args.len() {
-        let argument = args[index].to_string_lossy();
-        if matches!(argument.as_ref(), "--config" | "--dir") {
-            index += 2;
-            continue;
-        }
-        if argument.starts_with('-') {
-            index += 1;
-            continue;
-        }
-        command_index = Some(index);
-        break;
-    }
+    let command_index = next_word(&args, 1);
     if let Some(index) = command_index
         && let Some(target) = aliases.get(&args[index].to_string_lossy().into_owned())
     {
         args[index] = target.into();
     }
+    // config init reports the file it creates itself.
+    let initializing = command_index.is_some_and(|index| {
+        args[index] == "config"
+            && next_word(&args, index + 1).is_some_and(|next| args[next] == "init")
+    });
+    if !initializing && config::ensure(&path)? {
+        eprintln!("created default configuration: {}", path.display());
+    }
     Ok(args)
+}
+
+/// The index of the first argument from `start` on that isn't an option or the
+/// value of `--config` or `--dir`.
+fn next_word(args: &[OsString], start: usize) -> Option<usize> {
+    let mut index = start;
+    while index < args.len() {
+        let argument = args[index].to_string_lossy();
+        if matches!(argument.as_ref(), "--config" | "--dir") {
+            index += 2;
+        } else if argument.starts_with('-') {
+            index += 1;
+        } else {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn configure(command: ConfigAction, path: &Path) -> Result<()> {
+    match command {
+        ConfigAction::Init => {
+            if config::initialize(path)? {
+                println!("Created configuration: {}", path.display());
+            } else {
+                println!("Configuration already exists: {}", path.display());
+            }
+            return Ok(());
+        }
+        _ if !path.exists() => bail!("no configuration file at {}", path.display()),
+        ConfigAction::Print => io::stdout()
+            .write_all(&show_config(path)?)
+            .context("write to stdout")?,
+        ConfigAction::Edit => run_editor(path)?,
+    }
+    Ok(())
+}
+
+// The contents go out as they are, so that a file that isn't UTF-8 still prints.
+fn show_config(path: &Path) -> Result<Vec<u8>> {
+    let contents = fs::read(path).with_context(|| format!("read config {:?}", path))?;
+    let mut shown = format!("# {}\n\n", path.display()).into_bytes();
+    shown.extend_from_slice(&contents);
+    if contents.last().is_some_and(|byte| *byte != b'\n') {
+        shown.push(b'\n');
+    }
+    Ok(shown)
 }
 
 /// The `--config FILE` or `--config=FILE` value, if given.
@@ -162,7 +210,7 @@ fn execute(
         Some(Action::Search { full, expression }) => search(&store, &expression, full, no_pager),
         Some(Action::Edit { topic }) => edit(&store, &config, &topic),
         None => search(&store, &expressions, false, no_pager),
-        Some(Action::Init | Action::Version) => unreachable!(),
+        Some(Action::Config { .. }) => unreachable!(),
     }
 }
 
@@ -257,23 +305,108 @@ fn edit(store: &Store, config: &Config, value: &str) -> Result<()> {
 }
 
 fn run_editor(path: &Path) -> Result<()> {
-    let editor = env::var("VISUAL")
-        .or_else(|_| env::var("EDITOR"))
-        .unwrap_or_else(|_| "vi".into());
-    let mut parts = editor.split_whitespace();
-    let program = parts.next().unwrap_or("vi");
-    let status = Process::new(program)
-        .args(parts)
+    let mut editor = editor(
+        env::var_os("VISUAL"),
+        env::var_os("EDITOR"),
+        env::var_os("PATH"),
+    )?;
+    let program = editor.remove(0);
+    let status = Process::new(&program)
+        .args(editor)
         .arg(path)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .status()
-        .context("editor")?;
+        .with_context(|| format!("run editor {program}"))?;
     if !status.success() {
         bail!("editor exited with {status}");
     }
     Ok(())
+}
+
+// The program and arguments from $VISUAL, or else $EDITOR, or else vim or vi.
+// A variable that is set but can't be used is an error rather than skipped, so
+// that the editor someone chose is never silently replaced.
+fn editor(
+    visual: Option<OsString>,
+    editor: Option<OsString>,
+    path: Option<OsString>,
+) -> Result<Vec<String>> {
+    let path = path.as_deref();
+    for (name, value) in [("VISUAL", visual), ("EDITOR", editor)] {
+        let Some(value) = value else { continue };
+        let Some(text) = value.to_str() else {
+            bail!("{name} is not valid UTF-8: {value:?}");
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        let words = editor_words(text);
+        if !found(&words[0], path) {
+            bail!("editor not found: {name} is {text:?}");
+        }
+        return Ok(words);
+    }
+    ["vim", "vi"]
+        .into_iter()
+        .find(|program| found(program, path))
+        .map(|program| vec![program.to_string()])
+        .context("no editor found: set VISUAL or EDITOR, or install vim or vi")
+}
+
+// A value that names a file as a whole is the program, so that its path may
+// contain spaces. Otherwise it is split on whitespace into the program and its
+// arguments. A leading ~/ in the program is the home directory.
+fn editor_words(text: &str) -> Vec<String> {
+    let whole = expand_tilde(text.trim());
+    if whole.contains(std::path::is_separator) && Path::new(&whole).is_file() {
+        return vec![whole];
+    }
+    let mut words: Vec<String> = text.split_whitespace().map(String::from).collect();
+    words[0] = expand_tilde(&words[0]);
+    words
+}
+
+fn expand_tilde(program: &str) -> String {
+    match (program.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => program.to_string(),
+    }
+}
+
+// Without PATH, the search uses the same default path that execvp does.
+const DEFAULT_PATH: &str = "/usr/bin:/bin";
+
+fn found(program: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    if program.contains(std::path::is_separator) {
+        return executable(Path::new(program));
+    }
+    let path = path.unwrap_or(DEFAULT_PATH.as_ref());
+    env::split_paths(path).any(|dir| executable(&dir.join(program)))
+}
+
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+// Elsewhere, such as on Windows, a program may also be named without one of the
+// PATHEXT extensions, such as .exe.
+#[cfg(not(unix))]
+fn executable(path: &Path) -> bool {
+    let extensions = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    path.is_file()
+        || extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .any(|extension| {
+                let mut name = path.as_os_str().to_owned();
+                name.push(extension);
+                Path::new(&name).is_file()
+            })
 }
 
 fn command_exists(name: &str) -> bool {
@@ -307,6 +440,149 @@ mod tests {
         );
         assert_eq!(config_argument(&args(&["topic", "list"])), None);
         assert_eq!(config_argument(&args(&["topic", "--config"])), None);
+    }
+
+    #[test]
+    fn config_defaults_to_print() {
+        let parsed = |values: &[&str]| match Cli::try_parse_from(args(values)) {
+            Ok(Cli {
+                command: Some(Action::Config { command }),
+                ..
+            }) => Some(match command {
+                None => "none",
+                Some(ConfigAction::Print) => "print",
+                Some(ConfigAction::Init) => "init",
+                Some(ConfigAction::Edit) => "edit",
+            }),
+            _ => None,
+        };
+        assert_eq!(parsed(&["topic", "config"]), Some("none"));
+        assert_eq!(parsed(&["topic", "config", "print"]), Some("print"));
+        assert_eq!(parsed(&["topic", "config", "init"]), Some("init"));
+        assert_eq!(parsed(&["topic", "config", "edit"]), Some("edit"));
+        assert_eq!(parsed(&["topic", "config", "show"]), None);
+        assert_eq!(parsed(&["topic", "init"]), None);
+        assert_eq!(parsed(&["topic", "version"]), None);
+    }
+
+    #[test]
+    fn next_word_skips_options_and_their_values() {
+        let words = args(&[
+            "topic",
+            "--config",
+            "c",
+            "--dir=d",
+            "config",
+            "--no-pager",
+            "init",
+        ]);
+        assert_eq!(next_word(&words, 1), Some(4));
+        assert_eq!(next_word(&words, 5), Some(6));
+        assert_eq!(next_word(&words, 7), None);
+    }
+
+    #[test]
+    fn show_config_heads_the_contents_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("topic.yaml");
+        fs::write(&path, b"topic_dir: x # \xe9").unwrap();
+        let mut expected = format!("# {}\n\n", path.display()).into_bytes();
+        expected.extend_from_slice(b"topic_dir: x # \xe9\n");
+        assert_eq!(show_config(&path).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    fn write_program(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, "").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn chosen(
+        visual: Option<&str>,
+        editor_var: Option<&str>,
+        programs: &[&str],
+    ) -> Result<Vec<String>> {
+        let dir = tempfile::tempdir().unwrap();
+        for program in programs {
+            write_program(&dir.path().join(program), 0o755);
+        }
+        editor(
+            visual.map(OsString::from),
+            editor_var.map(OsString::from),
+            Some(dir.path().as_os_str().to_owned()),
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_prefers_visual_then_editor_then_vim_then_vi() {
+        let all = ["ed", "nano", "vim", "vi"];
+        assert_eq!(
+            chosen(Some("ed -p x"), Some("nano"), &all).unwrap(),
+            ["ed", "-p", "x"]
+        );
+        assert_eq!(chosen(None, Some("nano"), &all).unwrap(), ["nano"]);
+        assert_eq!(chosen(Some(""), Some(" "), &all).unwrap(), ["vim"]);
+        assert_eq!(chosen(None, None, &["vi"]).unwrap(), ["vi"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_set_but_not_found_is_an_error() {
+        let error = chosen(Some("ed"), Some("nano"), &["nano", "vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: VISUAL is \"ed\"");
+        let error = chosen(None, Some("vim"), &["vi"]).unwrap_err();
+        assert_eq!(error.to_string(), "editor not found: EDITOR is \"vim\"");
+        let error = chosen(None, None, &[]).unwrap_err();
+        assert!(error.to_string().starts_with("no editor found"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_must_be_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        write_program(&dir.path().join("vim"), 0o644);
+        write_program(&dir.path().join("vi"), 0o755);
+        let path = Some(dir.path().as_os_str().to_owned());
+        assert_eq!(editor(None, None, path).unwrap(), ["vi"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_rejects_a_value_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let error = editor(Some(OsString::from_vec(vec![0xff])), None, None).unwrap_err();
+        assert!(error.to_string().starts_with("VISUAL is not valid UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_path_may_contain_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("My Editor");
+        write_program(&program, 0o755);
+        let text = program.to_str().unwrap();
+        assert_eq!(
+            editor(Some(text.into()), None, None).unwrap(),
+            [text.to_string()]
+        );
+    }
+
+    #[test]
+    fn editor_words_expand_a_leading_tilde() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(
+            editor_words("~/bin/no-such-editor -w"),
+            [
+                home.join("bin/no-such-editor")
+                    .to_string_lossy()
+                    .into_owned(),
+                "-w".to_string()
+            ]
+        );
+        assert_eq!(editor_words("ed ~/x"), ["ed", "~/x"]);
     }
 
     #[test]

@@ -11,7 +11,7 @@ fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     )
     .unwrap();
     let config = dir.path().join("config.yaml");
-    std::fs::write(&config, format!("topic_dir: {}\nauthor_name: Test User\nauthor_email: test@example.com\ngpg_binary: gpg\naliases:\n  q: search\n  p: print\n", topics.display())).unwrap();
+    std::fs::write(&config, format!("topic_dir: {}\nauthor_name: Test User\nauthor_email: test@example.com\ngpg_binary: gpg\naliases:\n  s: search\n  p: print\n", topics.display())).unwrap();
     (dir, config)
 }
 
@@ -23,7 +23,7 @@ fn configured_alias_searches() {
         .args([
             "--config",
             config.to_str().unwrap(),
-            "q",
+            "s",
             "alpha",
             "--no-pager",
         ])
@@ -32,10 +32,10 @@ fn configured_alias_searches() {
         .stdout(predicate::str::contains("Body needle"));
 }
 #[test]
-fn initializes_without_overwrite() {
+fn config_init_creates_without_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("nested/config.yaml");
-    let args = ["--config", config.to_str().unwrap(), "init"];
+    let args = ["--config", config.to_str().unwrap(), "config", "init"];
     Command::cargo_bin("topic")
         .unwrap()
         .args(args)
@@ -87,7 +87,7 @@ impl Library {
             format!(
                 "topic_dir: {}\nauthor_name: Test User\nauthor_email: test@example.com\n\
                  gpg_binary: {}\ngpg_recipients: [test@example.com]\n\
-                 aliases:\n  q: search\n  p: print\n  s: sections\n",
+                 aliases:\n  s: search\n  p: print\n",
                 topics.display(),
                 root.join("bin/gpg").display()
             ),
@@ -199,13 +199,42 @@ fn help_has_complete_commands() {
 }
 
 #[test]
-fn version_flag_and_subcommand_agree() {
+fn version_is_an_option_only() {
     let library = Library::new();
-    let flag = library.command().arg("--version").output().unwrap();
-    let subcommand = library.command().arg("version").output().unwrap();
-    assert!(flag.status.success() && subcommand.status.success());
-    assert_eq!(flag.stdout, subcommand.stdout);
-    assert!(String::from_utf8_lossy(&flag.stdout).starts_with("topic v"));
+    library
+        .command()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("topic v"));
+    // Like any word that isn't a command, version is a search term now.
+    library
+        .command()
+        .args(["version", "--no-pager"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("topic v").not());
+}
+
+// With no aliases in the configuration, s is search.
+#[test]
+fn s_searches_by_default() {
+    let library = Library::new();
+    std::fs::write(
+        library.path("config.yaml"),
+        format!(
+            "topic_dir: {}\ngpg_binary: {}\n",
+            library.path("topics").display(),
+            library.path("bin/gpg").display()
+        ),
+    )
+    .unwrap();
+    library
+        .command()
+        .args(["s", "cargo", "--no-pager"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Use clippy."));
 }
 
 #[test]
@@ -221,14 +250,12 @@ fn lists_topics_sections_and_one_section() {
         .assert()
         .success()
         .stdout("0100: ~~~ Tools section\n0101: Rust notes\n");
-    for sections in ["sections", "s"] {
-        library
-            .command()
-            .arg(sections)
-            .assert()
-            .success()
-            .stdout("0100: ~~~ Tools section\n0200: ~~~ Home section\n");
-    }
+    library
+        .command()
+        .arg("sections")
+        .assert()
+        .success()
+        .stdout("0100: ~~~ Tools section\n0200: ~~~ Home section\n");
 }
 
 #[test]
@@ -267,7 +294,7 @@ fn search_lists_matches_or_shows_single_topic() {
     // One match displays the topic itself.
     library
         .command()
-        .args(["q", "cargo"])
+        .args(["s", "cargo"])
         .assert()
         .success()
         .stdout(
@@ -314,7 +341,7 @@ fn config_from_environment_and_default_creation() {
     library
         .bare_command()
         .env("TOPIC_CONFIG", library.path("config.yaml"))
-        .arg("s")
+        .arg("sections")
         .assert()
         .success()
         .stdout(predicate::str::contains("Tools section"));
@@ -336,10 +363,14 @@ fn config_from_environment_and_default_creation() {
 #[test]
 fn config_equals_form_is_used_for_aliases() {
     let library = Library::new();
-    let config = format!("--config={}", library.path("config.yaml").display());
+    // An alias that only this file defines.
+    let path = library.path("config.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}  heads: sections\n")).unwrap();
+    let config = format!("--config={}", path.display());
     library
         .bare_command()
-        .args([config.as_str(), "s"])
+        .args([config.as_str(), "heads"])
         .assert()
         .success()
         .stdout("0100: ~~~ Tools section\n0200: ~~~ Home section\n");
@@ -480,4 +511,170 @@ fn edit_encrypted_topic_requires_recipients() {
         .assert()
         .failure()
         .stderr("gpg_recipients is required to edit encrypted topics\n");
+}
+
+// init is no longer a command, so like any other word it is a search term.
+#[test]
+fn init_is_now_a_search_term() {
+    let library = Library::new();
+    library
+        .command()
+        .args(["init", "--no-pager"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("configuration").not());
+}
+
+#[test]
+fn config_prints_location_and_contents_by_default() {
+    let library = Library::new();
+    let config = library.path("config.yaml");
+    let expected = format!(
+        "# {}\n\n{}",
+        config.display(),
+        std::fs::read_to_string(&config).unwrap()
+    );
+    for args in [&["config"][..], &["config", "print"]] {
+        library
+            .command()
+            .args(args)
+            .assert()
+            .success()
+            .stdout(expected.clone());
+    }
+}
+
+#[test]
+fn config_print_creates_a_missing_default_config_first() {
+    let library = Library::new();
+    let config = library.path(".config/tools/topic.yaml");
+    library
+        .bare_command()
+        .arg("config")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("created default configuration"))
+        .stdout(predicate::str::starts_with(format!(
+            "# {}\n\n# Topic configuration.",
+            config.display()
+        )));
+}
+
+#[test]
+fn config_works_with_a_broken_config() {
+    let library = Library::new();
+    std::fs::write(library.path("config.yaml"), "aliases:\n  x: nope\n").unwrap();
+    library
+        .command()
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("x: nope\n"));
+    library
+        .command()
+        .args(["config", "edit"])
+        .assert()
+        .success();
+    assert!(
+        std::fs::read_to_string(library.path("config.yaml"))
+            .unwrap()
+            .ends_with("edited line\n")
+    );
+}
+
+#[test]
+fn config_edit_uses_the_editor() {
+    let library = Library::new();
+    library
+        .command()
+        .args(["config", "edit"])
+        .assert()
+        .success();
+    assert!(
+        std::fs::read_to_string(library.path("config.yaml"))
+            .unwrap()
+            .ends_with("edited line\n")
+    );
+}
+
+#[test]
+fn config_edit_falls_back_to_vim_then_vi() {
+    let library = Library::new();
+    let bin = library.path("editors");
+    std::fs::create_dir(&bin).unwrap();
+    for name in ["vim", "vi"] {
+        script(&bin.join(name), &format!("echo {name} >> \"$1\"\n"));
+    }
+    let edit = |expected: &str| {
+        library
+            .command()
+            .args(["config", "edit"])
+            .env_remove("VISUAL")
+            .env("PATH", &bin)
+            .assert()
+            .success();
+        let contents = std::fs::read_to_string(library.path("config.yaml")).unwrap();
+        assert!(contents.ends_with(&format!("{expected}\n")), "{contents}");
+    };
+    edit("vim");
+    std::fs::remove_file(bin.join("vim")).unwrap();
+    edit("vi");
+}
+
+#[test]
+fn config_edit_without_an_editor_is_an_error() {
+    let library = Library::new();
+    library
+        .command()
+        .args(["config", "edit"])
+        .env_remove("VISUAL")
+        .env("PATH", library.path("no-such-dir"))
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no editor found"));
+}
+
+#[test]
+fn config_edit_does_not_replace_a_missing_visual() {
+    let library = Library::new();
+    library
+        .command()
+        .args(["config", "edit"])
+        .env("VISUAL", "no-such-editor -w")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "editor not found: VISUAL is \"no-such-editor -w\"",
+        ));
+}
+
+#[test]
+fn alias_may_name_config() {
+    let library = Library::new();
+    let config = library.path("config.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}  c: config\n")).unwrap();
+    library
+        .command()
+        .args(["c", "print"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(format!(
+            "# {}\n",
+            config.display()
+        )));
+}
+
+#[test]
+fn init_is_no_longer_an_alias_target() {
+    let library = Library::new();
+    let config = library.path("config.yaml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}  i: init\n")).unwrap();
+    library
+        .command()
+        .arg("list")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown command \"init\""));
 }

@@ -129,3 +129,13 @@
   arm64 and macOS universal with Docker buildx and `cargo-zigbuild`, into
   `dist/<tool>/`. It uses `cross.Dockerfile` and creates the `multiplatform`
   builder the first time.
+
+## topic config
+
+- Added `topic config`, with `print` (the default) to show the configuration
+  file's path and contents, `init` (moved from `topic init`) to create it, and
+  `edit` to open it. `topic edit` and `topic config edit` now choose the editor
+  as `ytd` does: `$VISUAL`, `$EDITOR`, `vim`, then `vi`, with an error when a
+  set variable's program or any editor can't be found.
+- Removed the `topic version` command; `topic --version` remains. Made `s` the
+  default alias for `search`, in place of `q`.

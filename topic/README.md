@@ -22,10 +22,11 @@ topic sections
 topic print <topic>...
 topic search [--all] [expression]...
 topic edit <topic>
-topic version
+topic config [print | init | edit]
+topic --version
 ```
 
-Search is the default action. Command aliases are configurable, with `q` for
+Search is the default action. Command aliases are configurable, with `s` for
 `search` and `p` for `print` enabled by default. Run `topic --help` for the
 complete command and option reference.
 
@@ -36,7 +37,27 @@ Install the optimized release binary into `$BINDIR`, which defaults to
 make -f .makefile install
 ```
 
-`topic edit` launches `$VISUAL`, `$EDITOR`, or `vi`, refreshes the canonical
+`config` works with the configuration file:
+
+- `config print`, or `config` alone, prints the file's path as a `# path` line,
+  then a blank line, then the file's contents.
+- `config init` creates the file with every setting commented out, and never
+  overwrites an existing one. Other commands create a missing file too, so it
+  is mainly for creating one at a `--config` path.
+- `config edit` opens the file in the editor, as below.
+
+`config print` and `config edit` don't parse the file, so they work when it is
+broken. Aliases need a valid file, so type the command itself, such as
+`topic config edit`, to fix a broken one.
+
+`topic edit` and `topic config edit` use `$VISUAL`, or else `$EDITOR`, or else
+the first of `vim` and `vi` that is found. `$VISUAL` and `$EDITOR` can include
+options, such as `code -w`: a value is split on whitespace unless all of it
+names a file, so an editor's path can contain spaces, and a leading `~/` is the
+home directory. If `$VISUAL` or `$EDITOR` is set but its program isn't found,
+or no editor is found at all, they stop with an error.
+
+`topic edit` launches the editor, refreshes the canonical
 timestamp footer, and stages, commits, and pushes plaintext topics. Encrypted
 topics are decrypted into a mode-0600 temporary file and re-encrypted for all
 configured recipients; they are never staged or pushed.
