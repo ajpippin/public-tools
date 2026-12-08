@@ -156,17 +156,12 @@ fn next_word(args: &[OsString], start: usize) -> Option<usize> {
 fn configure(command: ConfigAction, path: &Path) -> Result<()> {
     match command {
         ConfigAction::Init => {
-            if config::initialize(path)? {
-                println!("Created configuration: {}", path.display());
-            } else {
-                println!("Configuration already exists: {}", path.display());
-            }
+            let created = config::initialize(path)?;
+            println!("{}", tools_common::config::init_message(created, path));
             return Ok(());
         }
         _ if !path.exists() => bail!("no configuration file at {}", path.display()),
-        ConfigAction::Print => io::stdout()
-            .write_all(&tools_common::config::show(path)?)
-            .context("write to stdout")?,
+        ConfigAction::Print => tools_common::config::print(path)?,
         ConfigAction::Edit => tools_common::editor::edit(path)?,
     }
     Ok(())

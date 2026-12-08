@@ -7,8 +7,8 @@ file generator.
 template [--template name] [--force|--backup] <target>...
 template list
 template show [substitution]
-template init
-template version
+template config [print | init | edit]
+template --version
 ```
 
 Templates are selected by `--template`, by an exact template matching the
@@ -43,10 +43,27 @@ Without an override, the configuration is the first of these that exists:
 `XDG_CONFIG_HOME` is skipped when it is unset, empty, or relative.
 When none exists, the first is used. `TEMPLATE_CONFIG` and `--config` override
 the lookup. Run
-`template init` to create a starter configuration; `TEMPLATE_DIR` remains
+`template config init` to create a starter configuration; `TEMPLATE_DIR` remains
 supported as an additional path list when no configuration file exists.
 The file is also created automatically when missing, with every setting shown
 as a commented-out default; existing files are not rewritten during startup.
+
+`config` works with the configuration file:
+
+- `config print`, or `config` alone, prints the file's path as a `# path` line,
+  then a blank line, then the file's contents.
+- `config init` creates the file with every setting commented out, and never
+  overwrites an existing one.
+- `config edit` opens the file with `$VISUAL`, or else `$EDITOR`, or else the
+  first of `vim` and `vi` that is found. If `$VISUAL` or `$EDITOR` is set but
+  its program isn't found, or no editor is found at all, it stops with an error.
+
+Like the other commands, `config print` and `config edit` create a missing file
+first. They don't parse it, so they work when it is broken.
+
+A word that isn't a command is a target, so `template init` and
+`template version` now try to create files named `init` and `version`, and
+fail unless there is a template of that name.
 
 Existing targets prompt before replacement. Use `--force` to overwrite or
 `--backup` to preserve the old target with a trailing `~`.

@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use chrono::Local;
 use clap::{Args, Parser, Subcommand};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
@@ -43,8 +43,11 @@ struct CreateArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Create the configuration file if it does not exist.
-    Init,
+    /// Show, create, or edit the configuration file.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigAction>,
+    },
     /// List available templates.
     List,
     /// Show substitution values.
@@ -55,8 +58,16 @@ enum Command {
         #[arg(short = 't', long)]
         template: Option<String>,
     },
-    /// Print version information.
-    Version,
+}
+
+#[derive(Clone, Copy, Subcommand)]
+enum ConfigAction {
+    /// Show the configuration file's location and contents (the default).
+    Print,
+    /// Create the configuration file if it does not exist.
+    Init,
+    /// Edit the configuration file with $VISUAL, $EDITOR, vim, or vi.
+    Edit,
 }
 
 pub fn run() -> Result<()> {
@@ -70,27 +81,20 @@ pub fn run() -> Result<()> {
         None => config::default_path()?,
     };
     match cli.command {
-        Some(Command::Init) => {
-            if config::initialize(&path)? {
-                println!("Created configuration: {}", path.display());
-            } else {
-                println!("Configuration already exists: {}", path.display());
-            }
+        // Before loading, so that a broken configuration can still be shown
+        // and fixed.
+        Some(Command::Config { command }) => {
+            configure(command.unwrap_or(ConfigAction::Print), &path)?;
         }
-        Some(Command::Version) => println!("{}", version::text()),
         Some(command) => {
-            if config::ensure(&path)? {
-                eprintln!("created default configuration: {}", path.display());
-            }
+            ensure(&path)?;
             execute_command(command, config::load(&path)?)?;
         }
         None => {
             if cli.create.targets.is_empty() {
                 bail!("at least one target is required");
             }
-            if config::ensure(&path)? {
-                eprintln!("created default configuration: {}", path.display());
-            }
+            ensure(&path)?;
             let engine = Engine {
                 config: config::load(&path)?,
                 now: Local::now(),
@@ -110,6 +114,32 @@ pub fn run() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn ensure(path: &Path) -> Result<()> {
+    if config::ensure(path)? {
+        eprintln!("created default configuration: {}", path.display());
+    }
+    Ok(())
+}
+
+fn configure(command: ConfigAction, path: &Path) -> Result<()> {
+    match command {
+        ConfigAction::Init => {
+            let created = config::initialize(path)?;
+            println!("{}", tools_common::config::init_message(created, path));
+            Ok(())
+        }
+        // Like any other command, these create a missing configuration first.
+        ConfigAction::Print => {
+            ensure(path)?;
+            tools_common::config::print(path)
+        }
+        ConfigAction::Edit => {
+            ensure(path)?;
+            tools_common::editor::edit(path)
+        }
+    }
 }
 
 fn execute_command(command: Command, settings: config::Config) -> Result<()> {
@@ -156,7 +186,7 @@ fn execute_command(command: Command, settings: config::Config) -> Result<()> {
                 }
             }
         }
-        Command::Init | Command::Version => unreachable!(),
+        Command::Config { .. } => unreachable!(),
     }
     Ok(())
 }

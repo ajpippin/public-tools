@@ -119,9 +119,7 @@ fn configure(command: ConfigAction, path: &Path, hostname: &str) -> Result<()> {
         // Like any other command, these create a missing configuration first.
         ConfigAction::Print => {
             ensure(path, hostname)?;
-            io::stdout()
-                .write_all(&tools_common::config::show(path)?)
-                .context("write to stdout")?;
+            tools_common::config::print(path)?;
         }
         ConfigAction::Edit => {
             ensure(path, hostname)?;

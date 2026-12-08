@@ -155,3 +155,11 @@
   configuration file's path and contents, `init` (moved from
   `ollama-shelf init`) to create it, and `edit` to open it, using the shared
   `common` code, as in `topic` and `ytd`.
+
+## template config
+
+- Added `template config`, with `print` (the default), `init` (moved from
+  `template init`) and `edit`, as in the other tools. Removed the
+  `template version` command; `template --version` remains. All four tools now
+  have the same `config` command, built on `common`, which gained `print` and
+  `init_message` so that the tools don't repeat them.
