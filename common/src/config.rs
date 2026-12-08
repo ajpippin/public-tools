@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 /// The configuration file named `file`, such as `topic.yaml`: the path in the
@@ -82,6 +83,23 @@ pub fn show(path: &Path) -> Result<Vec<u8>> {
         shown.push(b'\n');
     }
     Ok(shown)
+}
+
+/// `config print`: writes [`show`]'s output for `path` to stdout.
+pub fn print(path: &Path) -> Result<()> {
+    io::stdout()
+        .write_all(&show(path)?)
+        .context("write to stdout")
+}
+
+/// What `config init` says when it has created `path`, or found it already
+/// there.
+pub fn init_message(created: bool, path: &Path) -> String {
+    if created {
+        format!("Created configuration: {}", path.display())
+    } else {
+        format!("Configuration already exists: {}", path.display())
+    }
 }
 
 #[cfg(test)]
@@ -173,5 +191,19 @@ mod tests {
             format!("# {}\n\n", path.display()).into_bytes()
         );
         assert!(show(&dir.path().join("missing")).is_err());
+        assert!(print(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn init_message_says_whether_the_file_was_created() {
+        let path = Path::new("/x/tool.yaml");
+        assert_eq!(
+            init_message(true, path),
+            "Created configuration: /x/tool.yaml"
+        );
+        assert_eq!(
+            init_message(false, path),
+            "Configuration already exists: /x/tool.yaml"
+        );
     }
 }

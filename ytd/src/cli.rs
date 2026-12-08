@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -281,9 +280,7 @@ fn without_settings(cli: &Cli, path: &Result<PathBuf>) -> Result<bool> {
         bail!("{}", missing_config(path));
     }
     match command {
-        ConfigAction::Print => std::io::stdout()
-            .write_all(&tools_common::config::show(path)?)
-            .context("write to stdout")?,
+        ConfigAction::Print => tools_common::config::print(path)?,
         _ => tools_common::editor::edit(path)?,
     }
     Ok(true)

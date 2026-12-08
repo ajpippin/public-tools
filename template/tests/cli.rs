@@ -2,10 +2,10 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 #[test]
-fn initializes_and_reuses_configuration() {
+fn config_init_creates_and_reuses_configuration() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("nested/config.yaml");
-    let args = ["--config", path.to_str().unwrap(), "init"];
+    let args = ["--config", path.to_str().unwrap(), "config", "init"];
     Command::cargo_bin("template")
         .unwrap()
         .args(args)
@@ -107,13 +107,32 @@ impl Fixture {
 }
 
 #[test]
-fn version_flag_and_subcommand_agree() {
+fn version_is_an_option_only() {
     let fixture = Fixture::new();
-    let flag = fixture.bare_command().arg("--version").output().unwrap();
-    let subcommand = fixture.bare_command().arg("version").output().unwrap();
-    assert!(flag.status.success() && subcommand.status.success());
-    assert_eq!(flag.stdout, subcommand.stdout);
-    assert!(String::from_utf8_lossy(&flag.stdout).starts_with("template v"));
+    fixture
+        .bare_command()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("template v"));
+}
+
+// init and version aren't commands now, so like any other word they are
+// targets, which need a template of that name.
+#[test]
+fn init_and_version_are_now_targets() {
+    let fixture = Fixture::new();
+    for word in ["init", "version"] {
+        fixture
+            .command()
+            .arg(word)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!(
+                "template \"{word}\" was not found"
+            )));
+        assert!(!fixture.path(word).exists());
+    }
 }
 
 #[test]
@@ -299,4 +318,80 @@ fn current_directory_templates_are_found() {
         .assert()
         .success();
     assert_eq!(fixture.read("lib.rs"), "local lib.rs\n");
+}
+
+#[test]
+fn config_prints_location_and_contents_by_default() {
+    let fixture = Fixture::new();
+    let config = fixture.path("config.yaml");
+    let expected = format!("# {}\n\n{}", config.display(), fixture.read("config.yaml"));
+    for args in [&["config"][..], &["config", "print"]] {
+        fixture
+            .command()
+            .args(args)
+            .assert()
+            .success()
+            .stdout(expected.clone());
+    }
+}
+
+#[test]
+fn config_print_creates_a_missing_default_config_first() {
+    let fixture = Fixture::new();
+    let config = fixture.path(".config/tools/template.yaml");
+    fixture
+        .bare_command()
+        .arg("config")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("created default configuration"))
+        .stdout(predicate::str::starts_with(format!(
+            "# {}\n\n# Template configuration.",
+            config.display()
+        )));
+}
+
+/// A scripted editor that appends a line to the file it is given.
+fn editor(fixture: &Fixture) -> std::path::PathBuf {
+    let path = fixture.path("editor");
+    std::fs::write(&path, "#!/bin/sh\necho '# edited' >> \"$1\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+#[test]
+fn config_works_with_a_broken_config() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.path("config.yaml"), "template_dirs: [\n").unwrap();
+    fixture.command().arg("list").assert().failure();
+    fixture
+        .command()
+        .arg("config")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("template_dirs: [\n"));
+    fixture
+        .command()
+        .args(["config", "edit"])
+        .env("VISUAL", editor(&fixture))
+        .assert()
+        .success();
+    assert!(fixture.read("config.yaml").ends_with("# edited\n"));
+}
+
+#[test]
+fn config_edit_reports_a_missing_editor() {
+    Fixture::new()
+        .command()
+        .args(["config", "edit"])
+        .env("VISUAL", "no-such-editor")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "editor not found: VISUAL is \"no-such-editor\"",
+        ));
 }
