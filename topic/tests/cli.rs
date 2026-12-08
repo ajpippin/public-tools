@@ -458,7 +458,7 @@ fn edit_stops_when_editor_fails() {
         .args(["edit", "1"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("editor exited with"));
+        .stderr(predicate::str::contains("editor false failed"));
     assert_eq!(library.read("topics/0001.txt"), before);
 }
 

@@ -727,6 +727,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tempfile",
+ "tools-common",
 ]
 
 [[package]]
@@ -1306,6 +1307,14 @@ checksum = "b0c85f2c3ef0b1cd58b36682f4b17aaa995f0e5db534d85692b4903abce21f67"
 dependencies = [
  "rustls",
  "tokio",
+]
+
+[[package]]
+name = "tools-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
 ]
 
 [[package]]

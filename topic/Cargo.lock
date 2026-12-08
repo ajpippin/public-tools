@@ -705,6 +705,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tools-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "dirs",
+]
+
+[[package]]
 name = "topic"
 version = "0.1.0"
 dependencies = [
@@ -719,6 +727,7 @@ dependencies = [
  "serde",
  "serde_yaml",
  "tempfile",
+ "tools-common",
 ]
 
 [[package]]
