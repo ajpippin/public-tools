@@ -146,6 +146,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn default_path_prefers_a_set_env_var() {
+        // A variable and file name of this test's own, so that no other test
+        // or real configuration can interfere.
+        const VAR: &str = "TOOLS_COMMON_TEST_CONFIG";
+        const FILE: &str = "tools-common-test.yaml";
+        // SAFETY: no other test reads or writes this variable.
+        unsafe { env::set_var(VAR, "/somewhere/else.yaml") };
+        assert_eq!(
+            default_path(VAR, FILE).unwrap(),
+            PathBuf::from("/somewhere/else.yaml")
+        );
+        // Empty or unset, the variable is ignored and the lookup decides. No
+        // such file exists, so that is the first candidate.
+        for set in [true, false] {
+            unsafe {
+                if set {
+                    env::set_var(VAR, "");
+                } else {
+                    env::remove_var(VAR);
+                }
+            }
+            let path = default_path(VAR, FILE).unwrap();
+            assert!(path.ends_with(Path::new("tools").join(FILE)), "{path:?}");
+        }
+    }
+
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
     }
