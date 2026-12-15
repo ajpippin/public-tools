@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+argv0="${0}"
+
+
+function scon_all_hosts() {
+  grep '^Host ' "${HOME}/.ssh/config" | sort | sed -e 's@^Host @  * @'
+}
+
+
+function scon_show_hosts() {
+  if [[ $# -eq 0 ]]; then
+    echo ""
+    echo "Hostnames in \"${HOME}/.ssh/config\" ...."
+    echo "  - -------------------------------------"
+    scon_all_hosts
+    echo "  - -------------------------------------"
+  else
+    scon_all_hosts | grep "${1}"
+  fi
+}
+
+
+function scon_help() {
+  echo ""
+  scon_help_usage
+}
+
+function scon_help_usage() {
+  echo "Usage: $(basename ${argv0}) [regex]"
+  echo "       $(basename ${argv0}) [--edit|--help]"
+}
+
+case "$(echo ${1} | tr A-Z a-z)" in
+  --edit|-e)
+    ${VISUAL:-vi} "${HOME}/.ssh/config"
+    ;;
+
+  --help|-h)
+    scon_help
+    ;;
+
+  *)
+    scon_show_hosts $@
+    ;;
+esac
