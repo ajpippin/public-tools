@@ -177,3 +177,10 @@
 - Renamed each tool's hidden `.makefile` to `Makefile`, so `make build`,
   `make test`, `make clean` and `make install` work inside a tool's directory
   without `-f`. `install` still defaults to `BINDIR=$HOME/.local/bin`.
+
+## ollama-shelf `:latest` matching
+
+- `pull` and `gc` treat an untagged model name as `name:latest`, as Ollama
+  does, so a shelf entry such as `nomic-embed-text` matches the server's
+  `nomic-embed-text:latest`: `pull` no longer downloads it again and `gc` no
+  longer offers to remove it.
