@@ -381,6 +381,16 @@ fn gc_prompt_respects_answer() {
 }
 
 #[test]
+fn size_aligns_an_empty_list() {
+    Fixture::new(&[])
+        .command()
+        .arg("size")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("NAME   SIZE\ntotal  0 B\n"));
+}
+
+#[test]
 fn size_reports_blob_store() {
     let fixture = Fixture::new(&["tiny:1b", "coder:7b"]);
     fixture.command().arg("size").assert().success().stdout(
@@ -481,10 +491,13 @@ fn serve(responses: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandl
 
 #[test]
 fn bench_reports_throughput() {
-    let (url, server) = serve(vec![(
-        200,
-        r#"{"eval_count":100,"eval_duration":2000000000,"prompt_eval_count":30,"prompt_eval_duration":100000000,"load_duration":400000000}"#,
-    )]);
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["completion"]}"#),
+        (
+            200,
+            r#"{"eval_count":100,"eval_duration":2000000000,"prompt_eval_count":30,"prompt_eval_duration":100000000,"load_duration":400000000}"#,
+        ),
+    ]);
     Fixture::new(&[])
         .command()
         .env("OLLAMA_HOST_URL", &url)
@@ -503,7 +516,8 @@ fn bench_reports_throughput() {
 #[test]
 fn bench_shelf_counts_failures() {
     let (url, server) = serve(vec![
-        (400, r#"{"error":"model \"tiny:1b\" not found"}"#),
+        (404, r#"{"error":"model \"tiny:1b\" not found"}"#),
+        (200, r#"{"capabilities":["completion"]}"#),
         (500, "overloaded"),
     ]);
     Fixture::new(&[])
@@ -519,15 +533,50 @@ fn bench_shelf_counts_failures() {
                 )),
         )
         .stderr(predicate::str::contains("2 benchmark(s) failed"));
-    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[test]
+fn bench_skips_models_that_do_not_generate_text() {
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["embedding"]}"#),
+        (200, r#"{}"#),
+        (
+            200,
+            r#"{"eval_count":10,"eval_duration":1000000000,"prompt_eval_count":10,"prompt_eval_duration":1000000000,"load_duration":0}"#,
+        ),
+    ]);
+    let fixture = Fixture::new(&[]);
+    std::fs::write(
+        fixture.dir.path().join("shelves.yaml"),
+        "hosts:\n  - hostname: default\n    shelves:\n      core:\n        - {name: embed, slot: embedder}\n        - {name: old:1b, slot: tiny}\n",
+    )
+    .unwrap();
+    fixture
+        .command()
+        .env("OLLAMA_HOST_URL", &url)
+        .args(["bench", "core"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("embed                  skipped: does not generate text").and(
+                predicate::str::contains("old:1b                 gen   10.0 tok/s"),
+            ),
+        );
+    let bodies = server.join().unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[2].contains("\"model\":\"old:1b\""));
 }
 
 #[test]
 fn bench_rejects_zero_durations() {
-    let (url, server) = serve(vec![(
-        200,
-        r#"{"eval_count":1,"eval_duration":0,"prompt_eval_count":1,"prompt_eval_duration":1,"load_duration":0}"#,
-    )]);
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["completion"]}"#),
+        (
+            200,
+            r#"{"eval_count":1,"eval_duration":0,"prompt_eval_count":1,"prompt_eval_duration":1,"load_duration":0}"#,
+        ),
+    ]);
     Fixture::new(&[])
         .command()
         .env("OLLAMA_HOST_URL", &url)

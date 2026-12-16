@@ -184,3 +184,10 @@
   does, so a shelf entry such as `nomic-embed-text` matches the server's
   `nomic-embed-text:latest`: `pull` no longer downloads it again and `gc` no
   longer offers to remove it.
+
+## ollama-shelf bench and size fixes
+
+- `bench` checks each model's capabilities with `/api/show` and skips models
+  that can't generate text, such as embedding models, instead of counting them
+  as failures, so `bench core` no longer always fails.
+- `size` keeps its columns aligned when the server has no models.
