@@ -6,9 +6,10 @@ Small standalone command-line utilities implemented in Rust.
 
 ### `ollama-shelf`
 
-Manages host-specific collections of Ollama models. It can list and pull
-curated models, report storage use, remove models outside the configured shelf,
-benchmark models, and select a model for a described task.
+Manages host-specific collections of Ollama models on a local or remote Ollama
+server. It can list and pull curated models, report storage use, remove models
+outside the configured shelf, benchmark models, and select a model for a
+described task.
 
 ### `template`
 
