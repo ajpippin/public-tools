@@ -163,3 +163,11 @@
   `template version` command; `template --version` remains. All four tools now
   have the same `config` command, built on `common`, which gained `print` and
   `init_message` so that the tools don't repeat them.
+
+## ollama-shelf remote servers
+
+- Moved `pull`, `size` and `gc` from the `ollama` binary to Ollama's HTTP API,
+  so every command uses the profile's `ollama_host_url` and works against a
+  remote server such as `aluminum.ajpippin.us` with no local `ollama` installed.
+- `size` lists the model sizes the server reports, with a total.
+- Replaced the fake `ollama` binary in the CLI tests with a stub HTTP server.
