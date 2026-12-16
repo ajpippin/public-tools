@@ -331,6 +331,35 @@ fn gc_yes_removes_orphans() {
 }
 
 #[test]
+fn untagged_shelf_models_match_latest() {
+    let fixture = Fixture::new(&["tiny:1b", "coder:7b", "embed:latest", "other:latest"]);
+    std::fs::write(
+        fixture.dir.path().join("shelves.yaml"),
+        SHELF.replace(
+            "      extra:\n",
+            "        - {name: embed, slot: embedder, purpose: vectors}\n      extra:\n",
+        ),
+    )
+    .unwrap();
+    fixture
+        .command()
+        .arg("pull")
+        .assert()
+        .success()
+        .stdout("have   tiny:1b\nhave   coder:7b\nhave   embed\n");
+    fixture
+        .command()
+        .args(["gc", "--yes"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("  other:latest\n")
+                .and(predicate::str::contains("embed:latest").not()),
+        );
+    assert_eq!(fixture.calls(), "list\nlist\nrm other:latest\n");
+}
+
+#[test]
 fn gc_prompt_respects_answer() {
     let fixture = Fixture::new(&["orphan:1b"]);
     fixture

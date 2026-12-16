@@ -164,7 +164,10 @@ fn pull(shelf: &HostShelf, requested: &str) -> Result<()> {
     let ollama = Ollama::new(shelf)?;
     let present = ollama.models()?;
     for model in shelf.models(requested)? {
-        if present.iter().any(|installed| installed.name == model.name) {
+        if present
+            .iter()
+            .any(|installed| same_model(&installed.name, &model.name))
+        {
             println!("have   {}", model.name);
         } else {
             println!("pull   {}", model.name);
@@ -201,18 +204,35 @@ fn size(shelf: &HostShelf) -> Result<()> {
     Ok(())
 }
 
+/// A model name with Ollama's implied `:latest` tag made explicit, so that
+/// `nomic-embed-text` and `nomic-embed-text:latest` compare equal. The tag is
+/// whatever follows a `:` in the last path segment, which keeps a registry
+/// port (`host:5000/model`) from being read as one.
+fn canonical_name(name: &str) -> String {
+    let last_segment = name.rsplit('/').next().unwrap_or(name);
+    if last_segment.contains(':') {
+        name.to_owned()
+    } else {
+        format!("{name}:latest")
+    }
+}
+
+fn same_model(a: &str, b: &str) -> bool {
+    canonical_name(a) == canonical_name(b)
+}
+
 fn gc(shelf: &HostShelf, yes: bool) -> Result<()> {
     let keep: HashSet<_> = shelf
         .all_models()
-        .into_iter()
-        .map(|model| model.name)
+        .iter()
+        .map(|model| canonical_name(&model.name))
         .collect();
     let ollama = Ollama::new(shelf)?;
     let mut orphans: Vec<_> = ollama
         .models()?
         .into_iter()
         .map(|model| model.name)
-        .filter(|name| !keep.contains(name))
+        .filter(|name| !keep.contains(&canonical_name(name)))
         .collect();
     orphans.sort();
     println!(
@@ -521,6 +541,26 @@ mod tests {
         assert_eq!(route_slot("embed this code"), "embedder");
         // "debug" (coder) is checked before "reason" (reasoner).
         assert_eq!(route_slot("reason about how to debug"), "coder");
+    }
+
+    #[test]
+    fn untagged_names_mean_latest() {
+        assert_eq!(
+            canonical_name("nomic-embed-text"),
+            "nomic-embed-text:latest"
+        );
+        assert_eq!(canonical_name("llama3.1:8b"), "llama3.1:8b");
+        assert_eq!(canonical_name("ns/model"), "ns/model:latest");
+        assert_eq!(
+            canonical_name("registry:5000/ns/model"),
+            "registry:5000/ns/model:latest"
+        );
+        assert_eq!(
+            canonical_name("registry:5000/ns/model:q4"),
+            "registry:5000/ns/model:q4"
+        );
+        assert!(same_model("nomic-embed-text", "nomic-embed-text:latest"));
+        assert!(!same_model("llama3.2", "llama3.2:3b"));
     }
 
     #[test]
