@@ -53,7 +53,7 @@ install: validate-tools
 	@set -eu; \
 	for tool in $(SELECTED_TOOLS); do \
 		echo "install $$tool"; \
-		$(MAKE) -C "$$tool" -f .makefile install; \
+		$(MAKE) -C "$$tool" install; \
 	done
 
 lint: validate

@@ -7,7 +7,7 @@ the current machine's hostname. It is a Rust port of the standalone Go
 ## Build and install
 
 ```sh
-make -f .makefile install
+make install
 ollama-shelf config init
 ```
 
@@ -16,7 +16,7 @@ default is `$HOME/.local/bin`; override it through the environment or on the
 command line:
 
 ```sh
-BINDIR=/some/other/bin make -f .makefile install
+BINDIR=/some/other/bin make install
 ```
 
 Without an override, the configuration is the first of these that exists:

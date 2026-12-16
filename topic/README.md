@@ -34,7 +34,7 @@ Install the optimized release binary into `$BINDIR`, which defaults to
 `$HOME/.local/bin`:
 
 ```sh
-make -f .makefile install
+make install
 ```
 
 `config` works with the configuration file:
