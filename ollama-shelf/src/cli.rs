@@ -188,7 +188,7 @@ fn size(shelf: &HostShelf) -> Result<()> {
         .map(|model| model.name.len())
         .max()
         .unwrap_or(0)
-        .max("NAME".len());
+        .max("total".len());
     println!("{:<width$}  SIZE", "NAME");
     for model in &models {
         println!("{:<width$}  {}", model.name, human_bytes(model.size));
@@ -425,6 +425,28 @@ impl Ollama {
         Ok(())
     }
 
+    /// Whether `model` can generate text. Embedding-only models can't, and
+    /// `/api/generate` rejects them. A server that doesn't report
+    /// capabilities is assumed to support generation.
+    fn generates_text(&self, model: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Show {
+            capabilities: Option<Vec<String>>,
+        }
+        let show: Show = self
+            .send(
+                self.client
+                    .post(self.url("/api/show"))
+                    .json(&json!({"model": model}))
+                    .timeout(Duration::from_secs(30)),
+            )?
+            .json()
+            .with_context(|| format!("read {model}'s details"))?;
+        Ok(show
+            .capabilities
+            .is_none_or(|capabilities| capabilities.iter().any(|c| c == "completion")))
+    }
+
     fn delete(&self, model: &str) -> Result<()> {
         self.send(
             self.client
@@ -465,6 +487,10 @@ fn bench(shelf: &HostShelf, target: &str) -> Result<()> {
 }
 
 fn benchmark_one(ollama: &Ollama, model: &str) -> Result<()> {
+    if !ollama.generates_text(model)? {
+        println!("{model:<22} skipped: does not generate text (embedding model)");
+        return Ok(());
+    }
     let request = ollama
         .client
         .post(ollama.url("/api/generate"))
