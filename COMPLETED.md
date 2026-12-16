@@ -171,3 +171,9 @@
   remote server such as `aluminum.ajpippin.us` with no local `ollama` installed.
 - `size` lists the model sizes the server reports, with a total.
 - Replaced the fake `ollama` binary in the CLI tests with a stub HTTP server.
+
+## Per-tool Makefiles
+
+- Renamed each tool's hidden `.makefile` to `Makefile`, so `make build`,
+  `make test`, `make clean` and `make install` work inside a tool's directory
+  without `-f`. `install` still defaults to `BINDIR=$HOME/.local/bin`.

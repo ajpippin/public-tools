@@ -28,7 +28,7 @@ cargo test --manifest-path topic/Cargo.toml find_rejects_ambiguous_topics
 cargo test --manifest-path topic/Cargo.toml --test cli
 ```
 
-Each tool also has its own `.makefile`. Its `test` target runs Clippy too, unlike the top-level `test` target.
+Each tool also has its own `Makefile`, with `build`, `install` (to `$BINDIR`, default `~/.local/bin`), `test` and `clean` goals. Its `test` target runs Clippy too, unlike the top-level `test` target.
 
 ## Architecture
 

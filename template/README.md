@@ -20,13 +20,13 @@ maintained templates into `$TEMPLATE_DIR` (default
 `$HOME/.local/etc/templates.d`):
 
 ```sh
-make -f .makefile install
+make install
 ```
 
 To install only the bundled templates:
 
 ```sh
-make -f .makefile install-templates
+make install-templates
 ```
 
 Template installation never overwrites an existing file with different
