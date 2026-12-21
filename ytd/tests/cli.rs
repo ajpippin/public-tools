@@ -99,7 +99,7 @@ fn downloads_with_configured_settings() {
         .success();
     assert_eq!(
         fixture.recorded(),
-        "--paths\n/downloads\n--output\n%(id)s\n--no-playlist\n--merge-output-format\nmp4\n--remux-video\nmp4\n--\nhttps://example.com/a\n"
+        "--paths\n/downloads\n--output\n%(id)s\n--no-playlist\n--merge-output-format\nmp4\n--remux-video\nmp4\n--cookies-from-browser\nchrome\n--\nhttps://example.com/a\n"
     );
 }
 
@@ -121,7 +121,38 @@ fn passes_options_through() {
         .success();
     assert_eq!(
         fixture.recorded(),
-        "--paths\n/music\n--output\n%(id)s\n--no-playlist\n--extract-audio\n--audio-format\nmp3\n--no-mtime\n--\nu1\n"
+        "--paths\n/music\n--output\n%(id)s\n--no-playlist\n--extract-audio\n--audio-format\nmp3\n--cookies-from-browser\nchrome\n--no-mtime\n--\nu1\n"
+    );
+}
+
+#[test]
+fn no_cookies_leaves_out_the_browser_option() {
+    let fixture = fixture();
+    fixture
+        .run()
+        .args(["list", "--no-cookies", "u1"])
+        .assert()
+        .success();
+    assert_eq!(
+        fixture.recorded(),
+        "--flat-playlist\n--dump-single-json\n--\nu1\n"
+    );
+}
+
+#[test]
+fn cookies_come_from_the_configured_browser() {
+    let fixture = fixture();
+    fixture.add_config("cookies_from_browser = \"chrome:Profile 1\"\n");
+    fixture.run().args(["list", "u1"]).assert().success();
+    fixture
+        .run()
+        .args(["list", "--no-cookies", "u2"])
+        .assert()
+        .success();
+    assert_eq!(
+        fixture.recorded(),
+        "--flat-playlist\n--dump-single-json\n--cookies-from-browser\nchrome:Profile 1\n--\nu1\n\
+         --flat-playlist\n--dump-single-json\n--\nu2\n"
     );
 }
 
@@ -212,7 +243,7 @@ fn lists_playlist_entries() {
         .success();
     assert_eq!(
         fixture.recorded(),
-        "--flat-playlist\n--dump-single-json\n--\nhttps://example.com/playlist\n"
+        "--flat-playlist\n--dump-single-json\n--cookies-from-browser\nchrome\n--\nhttps://example.com/playlist\n"
     );
 }
 
@@ -302,7 +333,7 @@ fn expands_configured_alias() {
     fixture.run().args(["m", "u1"]).assert().success();
     assert_eq!(
         fixture.recorded(),
-        "--paths\n/music\n--output\n%(id)s\n--no-playlist\n--extract-audio\n--audio-format\nmp3\n--\nu1\n"
+        "--paths\n/music\n--output\n%(id)s\n--no-playlist\n--extract-audio\n--audio-format\nmp3\n--cookies-from-browser\nchrome\n--\nu1\n"
     );
 }
 

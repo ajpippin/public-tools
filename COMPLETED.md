@@ -111,6 +111,10 @@
 - Added `ytd examples`, which prints example `get` commands for each format.
 - Released `ytd` 1.0, tagged `ytd-v1.0`. `--version` shows only `ytd-v*` tags,
   without the prefix.
+- Made `ytd get` and `ytd list` use Chrome's cookies by default, through yt-dlp's
+  `--cookies-from-browser chrome`. `--no-cookies` turns that off.
+- Added the `cookies_from_browser` setting to `ytd`, which chooses the browser and
+  profile, such as `chrome:Profile 1`.
 
 ## Configuration lookup
 
@@ -163,3 +167,31 @@
   `template version` command; `template --version` remains. All four tools now
   have the same `config` command, built on `common`, which gained `print` and
   `init_message` so that the tools don't repeat them.
+
+## ollama-shelf remote servers
+
+- Moved `pull`, `size` and `gc` from the `ollama` binary to Ollama's HTTP API,
+  so every command uses the profile's `ollama_host_url` and works against a
+  remote server such as `aluminum.ajpippin.us` with no local `ollama` installed.
+- `size` lists the model sizes the server reports, with a total.
+- Replaced the fake `ollama` binary in the CLI tests with a stub HTTP server.
+
+## Per-tool Makefiles
+
+- Renamed each tool's hidden `.makefile` to `Makefile`, so `make build`,
+  `make test`, `make clean` and `make install` work inside a tool's directory
+  without `-f`. `install` still defaults to `BINDIR=$HOME/.local/bin`.
+
+## ollama-shelf `:latest` matching
+
+- `pull` and `gc` treat an untagged model name as `name:latest`, as Ollama
+  does, so a shelf entry such as `nomic-embed-text` matches the server's
+  `nomic-embed-text:latest`: `pull` no longer downloads it again and `gc` no
+  longer offers to remove it.
+
+## ollama-shelf bench and size fixes
+
+- `bench` checks each model's capabilities with `/api/show` and skips models
+  that can't generate text, such as embedding models, instead of counting them
+  as failures, so `bench core` no longer always fails.
+- `size` keeps its columns aligned when the server has no models.

@@ -7,7 +7,7 @@ the current machine's hostname. It is a Rust port of the standalone Go
 ## Build and install
 
 ```sh
-make -f .makefile install
+make install
 ollama-shelf config init
 ```
 
@@ -16,7 +16,7 @@ default is `$HOME/.local/bin`; override it through the environment or on the
 command line:
 
 ```sh
-BINDIR=/some/other/bin make -f .makefile install
+BINDIR=/some/other/bin make install
 ```
 
 Without an override, the configuration is the first of these that exists:
@@ -61,4 +61,27 @@ ollama-shelf which <task description>
 ```
 
 Host selection tries the exact hostname, its short name, then a `default` or
-`*` profile. The pseudo-name `all` means every unique model across all shelves.
+`*` profile; `--hostname` picks a profile by name instead. The pseudo-name
+`all` means every unique model across all shelves.
+
+## Remote servers
+
+Every command talks to Ollama through its HTTP API at the profile's
+`ollama_host_url` (default `http://127.0.0.1:11434`), so the server can be
+another machine and no local `ollama` binary is needed. `list` and `which` read
+only the configuration. `pull` streams `/api/pull`, `size` and `gc` list models
+with `/api/tags`, `gc` removes them with `/api/delete`, and `bench` calls
+`/api/generate`.
+
+```yaml
+hosts:
+  - hostname: default
+    ollama_host_url: http://aluminum.ajpippin.us:11434
+    shelves:
+      core:
+        - {name: llama3.1:8b, slot: workhorse}
+```
+
+`size` lists the sizes the server reports. It also measures the blob store
+under `models_path` (or `OLLAMA_MODELS`) when that directory exists on this
+machine, which is only useful when the server is local.

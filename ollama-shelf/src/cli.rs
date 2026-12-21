@@ -1,14 +1,13 @@
 use crate::config::{self, HostShelf, Model};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use reqwest::blocking::Client;
+use reqwest::blocking::{Client, RequestBuilder, Response};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 #[derive(Debug, Parser)]
@@ -162,22 +161,40 @@ fn print_models(title: &str, models: &[Model]) {
 }
 
 fn pull(shelf: &HostShelf, requested: &str) -> Result<()> {
-    let present = local_models()?;
+    let ollama = Ollama::new(shelf)?;
+    let present = ollama.models()?;
     for model in shelf.models(requested)? {
-        if present.contains(&model.name) {
+        if present
+            .iter()
+            .any(|installed| same_model(&installed.name, &model.name))
+        {
             println!("have   {}", model.name);
         } else {
             println!("pull   {}", model.name);
-            run_ollama(&["pull", &model.name]).with_context(|| format!("pull {}", model.name))?;
+            ollama
+                .pull(&model.name)
+                .with_context(|| format!("pull {}", model.name))?;
         }
     }
     Ok(())
 }
 
 fn size(shelf: &HostShelf) -> Result<()> {
-    let output = command_output(&["list"]).context("ollama list")?;
-    println!("model sizes (as reported by 'ollama list'):");
-    print!("{output}");
+    let mut models = Ollama::new(shelf)?.models()?;
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    println!("model sizes (as reported by {}):", shelf.ollama_host_url);
+    let width = models
+        .iter()
+        .map(|model| model.name.len())
+        .max()
+        .unwrap_or(0)
+        .max("total".len());
+    println!("{:<width$}  SIZE", "NAME");
+    for model in &models {
+        println!("{:<width$}  {}", model.name, human_bytes(model.size));
+    }
+    let total = models.iter().map(|model| model.size).sum();
+    println!("{:<width$}  {}", "total", human_bytes(total));
     let blobs = Path::new(&shelf.models_path).join("blobs");
     match directory_size(&blobs) {
         Ok(bytes) => println!("\nactual blob store on disk: {}", human_bytes(bytes)),
@@ -187,15 +204,41 @@ fn size(shelf: &HostShelf) -> Result<()> {
     Ok(())
 }
 
+/// A model name with Ollama's implied `:latest` tag made explicit, so that
+/// `nomic-embed-text` and `nomic-embed-text:latest` compare equal. The tag is
+/// whatever follows a `:` in the last path segment, which keeps a registry
+/// port (`host:5000/model`) from being read as one.
+fn canonical_name(name: &str) -> String {
+    let last_segment = name.rsplit('/').next().unwrap_or(name);
+    if last_segment.contains(':') {
+        name.to_owned()
+    } else {
+        format!("{name}:latest")
+    }
+}
+
+fn same_model(a: &str, b: &str) -> bool {
+    canonical_name(a) == canonical_name(b)
+}
+
 fn gc(shelf: &HostShelf, yes: bool) -> Result<()> {
     let keep: HashSet<_> = shelf
         .all_models()
+        .iter()
+        .map(|model| canonical_name(&model.name))
+        .collect();
+    let ollama = Ollama::new(shelf)?;
+    let mut orphans: Vec<_> = ollama
+        .models()?
         .into_iter()
         .map(|model| model.name)
+        .filter(|name| !keep.contains(&canonical_name(name)))
         .collect();
-    let mut orphans: Vec<_> = local_models()?.difference(&keep).cloned().collect();
     orphans.sort();
-    println!("Local models not on your curated shelf:");
+    println!(
+        "Models on {} not on your curated shelf:",
+        shelf.ollama_host_url
+    );
     if orphans.is_empty() {
         println!("  (none -- shelf is clean)");
         return Ok(());
@@ -214,7 +257,9 @@ fn gc(shelf: &HostShelf, yes: bool) -> Result<()> {
         }
     }
     for model in orphans {
-        run_ollama(&["rm", &model]).with_context(|| format!("remove {model}"))?;
+        ollama
+            .delete(&model)
+            .with_context(|| format!("remove {model}"))?;
     }
     Ok(())
 }
@@ -282,44 +327,134 @@ fn route_slot(task: &str) -> &'static str {
         .map_or("workhorse", |(slot, _)| slot)
 }
 
-fn local_models() -> Result<HashSet<String>> {
-    let output = command_output(&["list"]).context("ollama list")?;
-    Ok(output
-        .lines()
-        .skip(1)
-        .filter_map(|line| line.split_whitespace().next().map(str::to_owned))
-        .collect())
+/// A client for the Ollama HTTP API at the shelf's `ollama_host_url`, which
+/// may be this machine or a remote server.
+struct Ollama {
+    client: Client,
+    base_url: String,
 }
 
-fn command_output(args: &[&str]) -> Result<String> {
-    let output = Command::new("ollama")
-        .args(args)
-        .output()
-        .context("run ollama")?;
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if output.status.success() {
-        Ok(combined)
-    } else {
-        bail!("{combined}")
+#[derive(Deserialize)]
+struct Tags {
+    #[serde(default)]
+    models: Vec<Installed>,
+}
+
+#[derive(Deserialize)]
+struct Installed {
+    name: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct Progress {
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl Ollama {
+    fn new(shelf: &HostShelf) -> Result<Self> {
+        // No overall timeout: pulls of large models can take a long time.
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(None)
+            .build()?;
+        Ok(Self {
+            client,
+            base_url: shelf.ollama_host_url.trim_end_matches('/').to_owned(),
+        })
     }
-}
 
-fn run_ollama(args: &[&str]) -> Result<()> {
-    let status = Command::new("ollama")
-        .args(args)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .context("run ollama")?;
-    if status.success() {
+    fn url(&self, path: &str) -> String {
+        format!("{}{path}", self.base_url)
+    }
+
+    fn send(&self, request: RequestBuilder) -> Result<Response> {
+        let response = request
+            .send()
+            .with_context(|| format!("connect to Ollama at {}", self.base_url))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let body = response.text().unwrap_or_default();
+        match serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|value| value.get("error")?.as_str().map(str::to_owned))
+        {
+            Some(message) => bail!("{message}"),
+            None => bail!("Ollama returned {status}: {}", body.trim()),
+        }
+    }
+
+    fn models(&self) -> Result<Vec<Installed>> {
+        let response = self
+            .send(
+                self.client
+                    .get(self.url("/api/tags"))
+                    .timeout(Duration::from_secs(30)),
+            )
+            .context("list models")?;
+        Ok(response.json::<Tags>().context("list models")?.models)
+    }
+
+    fn pull(&self, model: &str) -> Result<()> {
+        let response = self.send(
+            self.client
+                .post(self.url("/api/pull"))
+                .json(&json!({"model": model, "stream": true})),
+        )?;
+        let mut last = String::new();
+        for line in BufReader::new(response).lines() {
+            let line = line.context("read pull progress")?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let progress: Progress = serde_json::from_str(&line).context("parse pull progress")?;
+            if let Some(error) = progress.error {
+                bail!("{error}");
+            }
+            if !progress.status.is_empty() && progress.status != last {
+                println!("       {}", progress.status);
+                last = progress.status;
+            }
+        }
         Ok(())
-    } else {
-        bail!("ollama exited with {status}")
+    }
+
+    /// Whether `model` can generate text. Embedding-only models can't, and
+    /// `/api/generate` rejects them. A server that doesn't report
+    /// capabilities is assumed to support generation.
+    fn generates_text(&self, model: &str) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Show {
+            capabilities: Option<Vec<String>>,
+        }
+        let show: Show = self
+            .send(
+                self.client
+                    .post(self.url("/api/show"))
+                    .json(&json!({"model": model}))
+                    .timeout(Duration::from_secs(30)),
+            )?
+            .json()
+            .with_context(|| format!("read {model}'s details"))?;
+        Ok(show
+            .capabilities
+            .is_none_or(|capabilities| capabilities.iter().any(|c| c == "completion")))
+    }
+
+    fn delete(&self, model: &str) -> Result<()> {
+        self.send(
+            self.client
+                .delete(self.url("/api/delete"))
+                .json(&json!({"model": model}))
+                .timeout(Duration::from_secs(60)),
+        )?;
+        Ok(())
     }
 }
 
@@ -337,13 +472,11 @@ fn bench(shelf: &HostShelf, target: &str) -> Result<()> {
         "{:<22} {:<18} {:<20} TTFT MS",
         "MODEL", "GEN TOK/S", "PROMPT TOK/S"
     );
-    let client = Client::builder()
-        .timeout(Duration::from_secs(180))
-        .build()?;
+    let ollama = Ollama::new(shelf)?;
     let mut failures = 0;
     for model in shelf.benchmark_targets(target)? {
-        if let Err(error) = benchmark_one(&client, &shelf.ollama_host_url, &model) {
-            println!("{model:<22} ERROR: {error}");
+        if let Err(error) = benchmark_one(&ollama, &model) {
+            println!("{model:<22} ERROR: {error:#}");
             failures += 1;
         }
     }
@@ -353,22 +486,17 @@ fn bench(shelf: &HostShelf, target: &str) -> Result<()> {
     Ok(())
 }
 
-fn benchmark_one(client: &Client, base_url: &str, model: &str) -> Result<()> {
-    let response = client.post(format!("{}/api/generate", base_url.trim_end_matches('/')))
-        .json(&json!({"model": model, "prompt": "List five uses for a hash set.", "stream": false, "options": {"num_predict": 120, "temperature": 0}}))
-        .send().with_context(|| format!("benchmark {model}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().unwrap_or_default();
-        if status.as_u16() == 400
-            && let Ok(value) = serde_json::from_str::<serde_json::Value>(&body)
-            && let Some(message) = value.get("error").and_then(|value| value.as_str())
-        {
-            bail!("{message}");
-        }
-        bail!("Ollama returned {status}: {}", body.trim());
+fn benchmark_one(ollama: &Ollama, model: &str) -> Result<()> {
+    if !ollama.generates_text(model)? {
+        println!("{model:<22} skipped: does not generate text (embedding model)");
+        return Ok(());
     }
-    let data: BenchmarkResponse = response.json()?;
+    let request = ollama
+        .client
+        .post(ollama.url("/api/generate"))
+        .timeout(Duration::from_secs(180))
+        .json(&json!({"model": model, "prompt": "List five uses for a hash set.", "stream": false, "options": {"num_predict": 120, "temperature": 0}}));
+    let data: BenchmarkResponse = ollama.send(request)?.json()?;
     if data.eval_duration == 0 || data.prompt_eval_duration == 0 {
         bail!("benchmark {model}: Ollama returned zero timing duration");
     }
@@ -439,6 +567,26 @@ mod tests {
         assert_eq!(route_slot("embed this code"), "embedder");
         // "debug" (coder) is checked before "reason" (reasoner).
         assert_eq!(route_slot("reason about how to debug"), "coder");
+    }
+
+    #[test]
+    fn untagged_names_mean_latest() {
+        assert_eq!(
+            canonical_name("nomic-embed-text"),
+            "nomic-embed-text:latest"
+        );
+        assert_eq!(canonical_name("llama3.1:8b"), "llama3.1:8b");
+        assert_eq!(canonical_name("ns/model"), "ns/model:latest");
+        assert_eq!(
+            canonical_name("registry:5000/ns/model"),
+            "registry:5000/ns/model:latest"
+        );
+        assert_eq!(
+            canonical_name("registry:5000/ns/model:q4"),
+            "registry:5000/ns/model:q4"
+        );
+        assert!(same_model("nomic-embed-text", "nomic-embed-text:latest"));
+        assert!(!same_model("llama3.2", "llama3.2:3b"));
     }
 
     #[test]

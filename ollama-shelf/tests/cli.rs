@@ -71,54 +71,111 @@ const SHELF: &str = "hosts:
         - {name: 'thinker:8b', slot: reasoner, purpose: puzzles}
 ";
 
-/// A temp directory holding a shelf config and a fake `ollama` executable
-/// that logs its arguments and prints a canned `ollama list` table.
+/// A temp directory holding a shelf config, and a stub Ollama HTTP server
+/// that logs each call (as `list`, `pull MODEL` or `rm MODEL`) and serves a
+/// canned model list.
 struct Fixture {
     dir: tempfile::TempDir,
+    url: String,
+    calls: std::sync::Arc<std::sync::Mutex<String>>,
+    fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Reads one HTTP request, returning its method, path and body.
+fn read_request(reader: &mut impl std::io::BufRead) -> (String, String, String) {
+    let mut request_line = String::new();
+    reader.read_line(&mut request_line).unwrap();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default().to_owned();
+    let path = parts.next().unwrap_or_default().to_owned();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    (method, path, String::from_utf8(body).unwrap())
+}
+
+fn respond(stream: &mut impl std::io::Write, status: u16, body: &str) {
+    write!(
+        stream,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
 }
 
 impl Fixture {
     fn new(installed: &[&str]) -> Self {
+        use std::sync::atomic::Ordering;
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("shelves.yaml"), SHELF).unwrap();
-        let mut list = String::from("NAME ID SIZE MODIFIED\n");
-        for name in installed {
-            list.push_str(&format!("{name} abc123 1.0 GB now\n"));
+        let models: Vec<_> = installed
+            .iter()
+            .map(|name| serde_json::json!({"name": name, "size": 1u64 << 30}))
+            .collect();
+        let tags = serde_json::json!({ "models": models }).to_string();
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (log, failing) = (calls.clone(), fail.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = std::io::BufReader::new(stream.unwrap());
+                let (method, path, body) = read_request(&mut reader);
+                let model = || {
+                    serde_json::from_str::<serde_json::Value>(&body).unwrap()["model"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                };
+                let call = match (method.as_str(), path.as_str()) {
+                    ("GET", "/api/tags") => "list".to_owned(),
+                    ("POST", "/api/pull") => format!("pull {}", model()),
+                    ("DELETE", "/api/delete") => format!("rm {}", model()),
+                    _ => format!("{method} {path}"),
+                };
+                log.lock().unwrap().push_str(&format!("{call}\n"));
+                let stream = reader.get_mut();
+                if failing.load(Ordering::SeqCst) {
+                    respond(stream, 500, r#"{"error":"boom"}"#);
+                } else if call == "list" {
+                    respond(stream, 200, &tags);
+                } else if call.starts_with("pull ") {
+                    respond(
+                        stream,
+                        200,
+                        "{\"status\":\"pulling manifest\"}\n{\"status\":\"success\"}\n",
+                    );
+                } else {
+                    respond(stream, 200, "");
+                }
+            }
+        });
+        Self {
+            dir,
+            url,
+            calls,
+            fail,
         }
-        std::fs::write(dir.path().join("list.txt"), list).unwrap();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let script = bin.join("ollama");
-        std::fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\n\
-                 echo \"$*\" >> '{root}/calls.log'\n\
-                 if [ -e '{root}/fail' ]; then echo boom >&2; exit 3; fi\n\
-                 if [ \"$1\" = list ]; then cat '{root}/list.txt'; fi\n",
-                root = dir.path().display()
-            ),
-        )
-        .unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        Self { dir }
     }
 
     fn command(&self) -> Command {
         let mut command = Command::cargo_bin("ollama-shelf").unwrap();
-        let path = format!(
-            "{}:{}",
-            self.dir.path().join("bin").display(),
-            std::env::var("PATH").unwrap_or_default()
-        );
         command
-            .env("PATH", path)
             .env("OLLAMA_MODELS", self.dir.path().join("models"))
-            .env_remove("OLLAMA_HOST_URL")
+            .env("OLLAMA_HOST_URL", &self.url)
             .env_remove("OLLAMA_SHELF_CONFIG")
             .env_remove("XDG_CONFIG_HOME")
             .args([
@@ -132,7 +189,7 @@ impl Fixture {
 
     /// A scripted editor that appends a line to the file it is given.
     fn editor(&self) -> std::path::PathBuf {
-        let path = self.dir.path().join("bin/editor");
+        let path = self.dir.path().join("editor");
         std::fs::write(&path, "#!/bin/sh\necho '# edited' >> \"$1\"\n").unwrap();
         #[cfg(unix)]
         {
@@ -143,11 +200,11 @@ impl Fixture {
     }
 
     fn calls(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("calls.log")).unwrap_or_default()
+        self.calls.lock().unwrap().clone()
     }
 
     fn fail_ollama(&self) {
-        std::fs::write(self.dir.path().join("fail"), "").unwrap();
+        self.fail.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -226,7 +283,7 @@ fn pull_fetches_only_missing_models() {
         .arg("pull")
         .assert()
         .success()
-        .stdout("have   tiny:1b\npull   coder:7b\n");
+        .stdout("have   tiny:1b\npull   coder:7b\n       pulling manifest\n       success\n");
     assert_eq!(fixture.calls(), "list\npull coder:7b\n");
 }
 
@@ -246,7 +303,7 @@ fn pull_reports_ollama_failure() {
         .arg("pull")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("ollama list").and(predicate::str::contains("boom")));
+        .stderr(predicate::str::contains("list models").and(predicate::str::contains("boom")));
 }
 
 #[test]
@@ -274,6 +331,35 @@ fn gc_yes_removes_orphans() {
 }
 
 #[test]
+fn untagged_shelf_models_match_latest() {
+    let fixture = Fixture::new(&["tiny:1b", "coder:7b", "embed:latest", "other:latest"]);
+    std::fs::write(
+        fixture.dir.path().join("shelves.yaml"),
+        SHELF.replace(
+            "      extra:\n",
+            "        - {name: embed, slot: embedder, purpose: vectors}\n      extra:\n",
+        ),
+    )
+    .unwrap();
+    fixture
+        .command()
+        .arg("pull")
+        .assert()
+        .success()
+        .stdout("have   tiny:1b\nhave   coder:7b\nhave   embed\n");
+    fixture
+        .command()
+        .args(["gc", "--yes"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("  other:latest\n")
+                .and(predicate::str::contains("embed:latest").not()),
+        );
+    assert_eq!(fixture.calls(), "list\nlist\nrm other:latest\n");
+}
+
+#[test]
 fn gc_prompt_respects_answer() {
     let fixture = Fixture::new(&["orphan:1b"]);
     fixture
@@ -295,11 +381,23 @@ fn gc_prompt_respects_answer() {
 }
 
 #[test]
+fn size_aligns_an_empty_list() {
+    Fixture::new(&[])
+        .command()
+        .arg("size")
+        .assert()
+        .success()
+        .stdout(predicate::str::ends_with("NAME   SIZE\ntotal  0 B\n"));
+}
+
+#[test]
 fn size_reports_blob_store() {
-    let fixture = Fixture::new(&["tiny:1b"]);
+    let fixture = Fixture::new(&["tiny:1b", "coder:7b"]);
     fixture.command().arg("size").assert().success().stdout(
-        predicate::str::contains("tiny:1b abc123")
-            .and(predicate::str::contains("blob store").not()),
+        predicate::str::contains(
+            "NAME      SIZE\ncoder:7b  1.0 GiB\ntiny:1b   1.0 GiB\ntotal     2.0 GiB\n",
+        )
+        .and(predicate::str::contains("blob store").not()),
     );
 
     let blobs = fixture.dir.path().join("models/blobs");
@@ -313,6 +411,43 @@ fn size_reports_blob_store() {
         .stdout(predicate::str::contains(
             "actual blob store on disk: 2.0 KiB",
         ));
+}
+
+#[test]
+fn pull_reports_server_errors_during_download() {
+    let (url, server) = serve(vec![
+        (200, r#"{"models":[]}"#),
+        (
+            200,
+            "{\"status\":\"pulling manifest\"}\n{\"error\":\"manifest unknown\"}\n",
+        ),
+    ]);
+    Fixture::new(&[])
+        .command()
+        .env("OLLAMA_HOST_URL", &url)
+        .args(["pull", "extra"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "pull thinker:8b: manifest unknown",
+        ));
+    server.join().unwrap();
+}
+
+#[test]
+fn unreachable_server_is_reported() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    Fixture::new(&[])
+        .command()
+        .env("OLLAMA_HOST_URL", &url)
+        .arg("gc")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(format!(
+            "connect to Ollama at {url}"
+        )));
 }
 
 /// Serves one canned HTTP response per entry in `responses`, returning the
@@ -356,10 +491,13 @@ fn serve(responses: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandl
 
 #[test]
 fn bench_reports_throughput() {
-    let (url, server) = serve(vec![(
-        200,
-        r#"{"eval_count":100,"eval_duration":2000000000,"prompt_eval_count":30,"prompt_eval_duration":100000000,"load_duration":400000000}"#,
-    )]);
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["completion"]}"#),
+        (
+            200,
+            r#"{"eval_count":100,"eval_duration":2000000000,"prompt_eval_count":30,"prompt_eval_duration":100000000,"load_duration":400000000}"#,
+        ),
+    ]);
     Fixture::new(&[])
         .command()
         .env("OLLAMA_HOST_URL", &url)
@@ -378,7 +516,8 @@ fn bench_reports_throughput() {
 #[test]
 fn bench_shelf_counts_failures() {
     let (url, server) = serve(vec![
-        (400, r#"{"error":"model \"tiny:1b\" not found"}"#),
+        (404, r#"{"error":"model \"tiny:1b\" not found"}"#),
+        (200, r#"{"capabilities":["completion"]}"#),
         (500, "overloaded"),
     ]);
     Fixture::new(&[])
@@ -394,15 +533,50 @@ fn bench_shelf_counts_failures() {
                 )),
         )
         .stderr(predicate::str::contains("2 benchmark(s) failed"));
-    assert_eq!(server.join().unwrap().len(), 2);
+    assert_eq!(server.join().unwrap().len(), 3);
+}
+
+#[test]
+fn bench_skips_models_that_do_not_generate_text() {
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["embedding"]}"#),
+        (200, r#"{}"#),
+        (
+            200,
+            r#"{"eval_count":10,"eval_duration":1000000000,"prompt_eval_count":10,"prompt_eval_duration":1000000000,"load_duration":0}"#,
+        ),
+    ]);
+    let fixture = Fixture::new(&[]);
+    std::fs::write(
+        fixture.dir.path().join("shelves.yaml"),
+        "hosts:\n  - hostname: default\n    shelves:\n      core:\n        - {name: embed, slot: embedder}\n        - {name: old:1b, slot: tiny}\n",
+    )
+    .unwrap();
+    fixture
+        .command()
+        .env("OLLAMA_HOST_URL", &url)
+        .args(["bench", "core"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("embed                  skipped: does not generate text").and(
+                predicate::str::contains("old:1b                 gen   10.0 tok/s"),
+            ),
+        );
+    let bodies = server.join().unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[2].contains("\"model\":\"old:1b\""));
 }
 
 #[test]
 fn bench_rejects_zero_durations() {
-    let (url, server) = serve(vec![(
-        200,
-        r#"{"eval_count":1,"eval_duration":0,"prompt_eval_count":1,"prompt_eval_duration":1,"load_duration":0}"#,
-    )]);
+    let (url, server) = serve(vec![
+        (200, r#"{"capabilities":["completion"]}"#),
+        (
+            200,
+            r#"{"eval_count":1,"eval_duration":0,"prompt_eval_count":1,"prompt_eval_duration":1,"load_duration":0}"#,
+        ),
+    ]);
     Fixture::new(&[])
         .command()
         .env("OLLAMA_HOST_URL", &url)

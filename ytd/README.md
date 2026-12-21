@@ -21,8 +21,8 @@ ytd config init > ~/.config/tools/ytd.toml
 ```
 
 ```text
-ytd get [--dir DIR] [--type TYPES] [--video] [--audio] [--transcript] [--lang LANGS] <url>... [-- <yt-dlp argument>...]
-ytd list [--text] <url>... [-- <yt-dlp argument>...]
+ytd get [--dir DIR] [--type TYPES] [--video] [--audio] [--transcript] [--lang LANGS] [--cookies | --no-cookies] <url>... [-- <yt-dlp argument>...]
+ytd list [--text] [--cookies | --no-cookies] <url>... [-- <yt-dlp argument>...]
 ytd config [print | init | edit]
 ytd examples
 ytd --version
@@ -76,6 +76,23 @@ auto-generated ones otherwise. `--lang` defaults to `en` and takes what yt-dlp's
 `--sub-langs` takes, such as `en.*` or `en,fr`, and is an error without `txt`. It stops with an error if nothing
 is available.
 
+`get` and `list` pass `--cookies-from-browser` to yt-dlp with the
+`cookies_from_browser` setting, `chrome` by default, so that it uses that
+browser's cookies. `--no-cookies` leaves that out, and `--cookies` is the default.
+The last of the two wins, so `--cookies` also undoes a `--no-cookies` in an alias.
+
+With only a browser's name, yt-dlp uses whichever of its profiles saved cookies
+most recently, which can change from run to run. If you have several, name the
+one to use after a colon, by its directory name rather than the name the browser
+shows:
+
+```toml
+cookies_from_browser = "chrome:Profile 1"
+```
+
+In Chrome, `chrome://version` shows that directory at the end of "Profile Path".
+For one run, `-- --cookies-from-browser firefox` replaces the setting.
+
 A URL can be a bare YouTube video ID. An 11-character ID that starts with `-` is
 turned into a full URL, so that it isn't read as an option.
 
@@ -116,13 +133,14 @@ ytd get https://example.com/watch?v=abc -- --format 'bestvideo[height<=1080]+bes
 ytd list https://example.com/playlist?list=abc
 ```
 
-| Setting           | Default                      | Purpose                         |
-| ----------------- | ---------------------------- | ------------------------------- |
-| `yt_dlp_binary`   | `yt-dlp`                     | Program to run                  |
-| `ffmpeg_binary`   | `ffmpeg`                     | Makes MP3s from downloaded MP4s |
-| `download_dir`    | `~/Downloads`                | Passed to yt-dlp as `--paths`   |
-| `output_template` | `%(title)s [%(id)s].%(ext)s` | Passed to yt-dlp as `--output`  |
-| `extra_args`      | none                         | Added to every yt-dlp command   |
+| Setting                | Default                      | Purpose                                                    |
+| ---------------------- | ---------------------------- | ---------------------------------------------------------- |
+| `yt_dlp_binary`        | `yt-dlp`                     | Program to run                                             |
+| `ffmpeg_binary`        | `ffmpeg`                     | Makes MP3s from downloaded MP4s                            |
+| `download_dir`         | `~/Downloads`                | Passed to yt-dlp as `--paths`                              |
+| `output_template`      | `%(title)s [%(id)s].%(ext)s` | Passed to yt-dlp as `--output`                             |
+| `cookies_from_browser` | `chrome`                     | Browser, and optionally profile, whose cookies yt-dlp uses |
+| `extra_args`           | none                         | Added to every yt-dlp command                              |
 
 `ytd` exits with status 1 if yt-dlp fails.
 
@@ -164,5 +182,5 @@ Install the optimized release binary into `$BINDIR`, which defaults to
 `$HOME/.local/bin`:
 
 ```sh
-make -f .makefile install
+make install
 ```

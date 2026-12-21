@@ -11,6 +11,7 @@ pub const STARTER: &str = "# ytd configuration. Uncomment and edit values to ove
 # ffmpeg_binary = \"ffmpeg\"\n\
 # download_dir = \"~/Downloads\"\n\
 # output_template = \"%(title)s [%(id)s].%(ext)s\"\n\
+# cookies_from_browser = \"chrome\"\n\
 # extra_args = []\n\
 # [aliases]\n\
 # music = \"get --audio --dir ~/Music\"\n\
@@ -23,6 +24,7 @@ pub struct Config {
     pub ffmpeg_binary: String,
     pub download_dir: PathBuf,
     pub output_template: String,
+    pub cookies_from_browser: String,
     pub extra_args: Vec<String>,
     pub aliases: BTreeMap<String, String>,
     pub env: BTreeMap<String, String>,
@@ -38,6 +40,7 @@ pub fn defaults() -> Config {
         ffmpeg_binary: "ffmpeg".into(),
         download_dir: dirs::home_dir().unwrap_or_default().join("Downloads"),
         output_template: "%(title)s [%(id)s].%(ext)s".into(),
+        cookies_from_browser: "chrome".into(),
         extra_args: vec![],
         aliases: BTreeMap::new(),
         env: BTreeMap::new(),
@@ -51,48 +54,41 @@ struct ConfigFile {
     ffmpeg_binary: Option<String>,
     download_dir: Option<PathBuf>,
     output_template: Option<String>,
+    cookies_from_browser: Option<String>,
     extra_args: Option<Vec<String>>,
     aliases: Option<BTreeMap<String, String>>,
     env: Option<BTreeMap<String, String>>,
 }
 
 pub fn load(path: &Path) -> Result<Config> {
-    let mut settings = defaults();
     let text = fs::read_to_string(path).with_context(|| format!("read config {:?}", path))?;
     let file: ConfigFile =
         toml::from_str(&text).with_context(|| format!("parse config {:?}", path))?;
-    if let Some(v) = file.yt_dlp_binary {
-        settings.yt_dlp_binary = v;
-    }
-    if let Some(v) = file.ffmpeg_binary {
-        settings.ffmpeg_binary = v;
-    }
-    if let Some(v) = file.download_dir {
-        settings.download_dir = v;
-    }
-    if let Some(v) = file.output_template {
-        settings.output_template = v;
-    }
-    if let Some(v) = file.extra_args {
-        settings.extra_args = v;
-    }
-    if let Some(v) = file.aliases {
-        settings.aliases = v;
-    }
-    if let Some(v) = file.env {
-        settings.env = v;
-    }
-    if settings.yt_dlp_binary.trim().is_empty() {
-        bail!("config {:?} has an empty yt_dlp_binary", path);
-    }
-    if settings.ffmpeg_binary.trim().is_empty() {
-        bail!("config {:?} has an empty ffmpeg_binary", path);
+    let defaults = defaults();
+    let mut settings = Config {
+        yt_dlp_binary: file.yt_dlp_binary.unwrap_or(defaults.yt_dlp_binary),
+        ffmpeg_binary: file.ffmpeg_binary.unwrap_or(defaults.ffmpeg_binary),
+        download_dir: file.download_dir.unwrap_or(defaults.download_dir),
+        output_template: file.output_template.unwrap_or(defaults.output_template),
+        cookies_from_browser: file
+            .cookies_from_browser
+            .unwrap_or(defaults.cookies_from_browser),
+        extra_args: file.extra_args.unwrap_or(defaults.extra_args),
+        aliases: file.aliases.unwrap_or(defaults.aliases),
+        env: file.env.unwrap_or(defaults.env),
+    };
+    for (name, value) in [
+        ("yt_dlp_binary", &settings.yt_dlp_binary),
+        ("ffmpeg_binary", &settings.ffmpeg_binary),
+        ("output_template", &settings.output_template),
+        ("cookies_from_browser", &settings.cookies_from_browser),
+    ] {
+        if value.trim().is_empty() {
+            bail!("config {:?} has an empty {name}", path);
+        }
     }
     if settings.download_dir.as_os_str().is_empty() {
         bail!("config {:?} has an empty download_dir", path);
-    }
-    if settings.output_template.trim().is_empty() {
-        bail!("config {:?} has an empty output_template", path);
     }
     for (name, value) in &settings.env {
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
@@ -129,6 +125,7 @@ mod tests {
         assert_eq!(config.yt_dlp_binary, "yt-dlp");
         assert!(config.download_dir.ends_with("Downloads"));
         assert_eq!(config.output_template, defaults().output_template);
+        assert_eq!(config.cookies_from_browser, "chrome");
         assert!(config.aliases.is_empty());
         assert!(config.env.is_empty());
     }
@@ -143,12 +140,13 @@ mod tests {
     #[test]
     fn loads_and_expands_config() {
         let (_dir, path) = write_config(
-            "yt_dlp_binary = \"/opt/yt-dlp\"\ndownload_dir = \"~/video\"\noutput_template = \"%(id)s\"\nextra_args = [\"--no-mtime\"]\n[aliases]\nm = \"get --audio\"\n[env]\nA = \"1\"\nB = \"\"\n",
+            "yt_dlp_binary = \"/opt/yt-dlp\"\ndownload_dir = \"~/video\"\noutput_template = \"%(id)s\"\ncookies_from_browser = \"chrome:Profile 1\"\nextra_args = [\"--no-mtime\"]\n[aliases]\nm = \"get --audio\"\n[env]\nA = \"1\"\nB = \"\"\n",
         );
         let config = load(&path).unwrap();
         assert_eq!(config.yt_dlp_binary, "/opt/yt-dlp");
         assert_eq!(config.download_dir, dirs::home_dir().unwrap().join("video"));
         assert_eq!(config.output_template, "%(id)s");
+        assert_eq!(config.cookies_from_browser, "chrome:Profile 1");
         assert_eq!(config.extra_args, ["--no-mtime"]);
         assert_eq!(config.aliases["m"], "get --audio");
         assert_eq!(
@@ -163,6 +161,10 @@ mod tests {
         assert!(load_error("ffmpeg_binary = ''\n").ends_with("has an empty ffmpeg_binary"));
         assert!(load_error("download_dir = ''\n").ends_with("has an empty download_dir"));
         assert!(load_error("output_template = ' '\n").ends_with("has an empty output_template"));
+        assert!(
+            load_error("cookies_from_browser = ''\n")
+                .ends_with("has an empty cookies_from_browser")
+        );
     }
 
     #[test]
@@ -195,6 +197,7 @@ mod tests {
         assert_eq!(config.ffmpeg_binary, expected.ffmpeg_binary);
         assert_eq!(config.download_dir, expected.download_dir);
         assert_eq!(config.output_template, expected.output_template);
+        assert_eq!(config.cookies_from_browser, expected.cookies_from_browser);
         assert_eq!(config.extra_args, expected.extra_args);
         assert_eq!(config.aliases.len(), 1);
         assert_eq!(config.env.len(), 1);

@@ -138,6 +138,18 @@ enum Kind {
 
 #[derive(Args)]
 struct Target {
+    #[arg(
+        long,
+        overrides_with = "no_cookies",
+        help = "Use the cookies of the configured browser, Chrome unless set (the default)"
+    )]
+    cookies: bool,
+    #[arg(
+        long,
+        overrides_with = "cookies",
+        help = "Don't use a browser's cookies"
+    )]
+    no_cookies: bool,
     #[arg(value_name = "URL", required = true)]
     urls: Vec<String>,
     #[arg(
@@ -146,6 +158,13 @@ struct Target {
         help = "Passed to yt-dlp as is"
     )]
     passthrough: Vec<String>,
+}
+
+impl Target {
+    // Each option overrides the other, so the last one given wins.
+    fn uses_cookies(&self) -> bool {
+        self.cookies || !self.no_cookies
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -511,20 +530,35 @@ fn invocations(action: &Action, settings: &Config, scratch: &Path) -> Result<Vec
             (vec![args], target)
         }
     };
-    let list = matches!(action, Action::List { .. });
+    let shared = shared_arguments(target, settings, matches!(action, Action::List { .. }));
     Ok(runs
         .into_iter()
         .map(|mut args| {
-            args.extend(settings.extra_args.iter().map(Into::into));
-            args.extend(target.passthrough.iter().map(Into::into));
-            args.push("--".into());
-            for url in &target.urls {
-                let playlist = if list { playlist_url(url) } else { None };
-                args.push(playlist.unwrap_or_else(|| url.clone()).into());
-            }
+            args.extend_from_slice(&shared);
             args
         })
         .collect())
+}
+
+// What every run ends with: the cookies, the user's own yt-dlp options, and the
+// URLs.
+fn shared_arguments(target: &Target, settings: &Config, list: bool) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![];
+    // Ahead of the user's own yt-dlp options, so that those win.
+    if target.uses_cookies() {
+        args.extend([
+            "--cookies-from-browser".into(),
+            (&settings.cookies_from_browser).into(),
+        ]);
+    }
+    args.extend(settings.extra_args.iter().map(Into::into));
+    args.extend(target.passthrough.iter().map(Into::into));
+    args.push("--".into());
+    for url in &target.urls {
+        let playlist = if list { playlist_url(url) } else { None };
+        args.push(playlist.unwrap_or_else(|| url.clone()).into());
+    }
+    args
 }
 
 fn get_arguments(
@@ -579,6 +613,7 @@ mod tests {
             ffmpeg_binary: "ffmpeg".into(),
             download_dir: "/downloads".into(),
             output_template: "%(id)s.%(ext)s".into(),
+            cookies_from_browser: "chrome".into(),
             extra_args: vec!["--no-mtime".into()],
             aliases: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -827,6 +862,8 @@ mod tests {
                 "mp4",
                 "--remux-video",
                 "mp4",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "--",
                 "https://example.com/a"
@@ -847,6 +884,8 @@ mod tests {
                 "--extract-audio",
                 "--audio-format",
                 "mp3",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -863,6 +902,8 @@ mod tests {
             [
                 "--flat-playlist",
                 "--dump-single-json",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -898,6 +939,8 @@ mod tests {
                 "fr",
                 "--convert-subs",
                 "srt",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -993,6 +1036,8 @@ mod tests {
                 "--flat-playlist",
                 "--print",
                 "%(title)s [%(id)s]",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "--",
                 "u1"
@@ -1072,6 +1117,31 @@ mod tests {
             Some("get")
         );
         assert_eq!(word(&["ytd", "--config", "x.toml"]), None);
+    }
+
+    #[test]
+    fn cookies_are_used_unless_turned_off() {
+        const COOKIES: [&str; 2] = ["--cookies-from-browser", "chrome"];
+        for command in ["get", "list"] {
+            for (options, expected) in [
+                (&[][..], true),
+                (&["--cookies"], true),
+                (&["--no-cookies"], false),
+                (&["--cookies", "--no-cookies"], false),
+                (&["--no-cookies", "--cookies"], true),
+            ] {
+                let args = built(&[&[command], options, &["u1"]].concat());
+                assert_eq!(
+                    args.windows(2).any(|pair| pair == COOKIES),
+                    expected,
+                    "{command} {options:?}"
+                );
+                assert_eq!(args.contains(&COOKIES[0].to_owned()), expected);
+            }
+        }
+        for run in runs(&["get", "--type", "all", "u1"]).unwrap() {
+            assert!(run.windows(2).any(|pair| pair == COOKIES));
+        }
     }
 
     #[test]
