@@ -1,6 +1,7 @@
 # tools
 
-Small standalone command-line utilities implemented in Rust.
+Small standalone command-line utilities, implemented in Rust except for `scon`,
+which is a Python script.
 
 ## Included tools
 
@@ -10,6 +11,12 @@ Manages host-specific collections of Ollama models on a local or remote Ollama
 server. It can list and pull curated models, report storage use, remove models
 outside the configured shelf, benchmark models, and select a model for a
 described task.
+
+### `scon`
+
+Lists the hosts in `~/.ssh/config`, all of them or those matching a regular
+expression, or opens the file in an editor. The top-level `Makefile` and CI
+don't cover it: use `make -C scon test` and `make -C scon install`.
 
 ### `template`
 

@@ -195,3 +195,10 @@
   that can't generate text, such as embedding models, instead of counting them
   as failures, so `bench core` no longer always fails.
 - `size` keeps its columns aligned when the server has no models.
+
+## scon
+
+- Added `scon`, which lists the hosts in `~/.ssh/config` or edits the file, and
+  converted it from Bash to Python, with tests, a `Makefile` and a README. It now
+  takes Python regular expressions, matched against the host names alone, and
+  reports unknown options, extra arguments and a missing file as errors.
