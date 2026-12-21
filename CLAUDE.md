@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository layout
 
-Four Rust CLI crates, `ollama-shelf`, `template`, `topic`, and `ytd`, and `common`, a library crate (`tools-common`) that they share as a path dependency. `scon` is a standalone Python script, using only the standard library, with its own `Makefile` and `unittest` tests; the top-level `Makefile`, CI and SonarQube don't cover it, so test it with `make -C scon test`. There is no Cargo workspace and no root `Cargo.toml`, so `cargo` commands must run inside a crate directory or use `--manifest-path`. Each crate has its own `Cargo.lock` and `target/`.
+Four Rust CLI crates, `ollama-shelf`, `template`, `topic`, and `ytd`, and `common`, a library crate (`tools-common`) that they share as a path dependency. `scon` is a standalone Python script, using only the standard library, with its own `Makefile` and `unittest` tests; the top-level `Makefile`, CI and SonarQube don't cover it, so test it with `make -C scon test`. Its optional configuration, `scon.toml`, is found in the same order as the Rust tools' files (`SCON_CONFIG`), and its `config` commands are `show`, `edit` and `init` (to stdout), as in `tt`. `make -C scon install` writes the version (a `scon-v*` tag or `dev`, and the commit) into the installed copy. There is no Cargo workspace and no root `Cargo.toml`, so `cargo` commands must run inside a crate directory or use `--manifest-path`. Each crate has its own `Cargo.lock` and `target/`.
 
 Each tool's README is its full command and configuration reference. `docs/` holds the original shell and C++ sources and the prompt used for the first port; nothing builds from it.
 

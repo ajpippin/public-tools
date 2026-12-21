@@ -202,3 +202,7 @@
   converted it from Bash to Python, with tests, a `Makefile` and a README. It now
   takes Python regular expressions, matched against the host names alone, and
   reports unknown options, extra arguments and a missing file as errors.
+- Added `scon --version`, which shows the `scon-v*` tag, or `dev`, and the commit,
+  and `scon config` with `show` (the default), `edit` and `init`. The optional
+  `scon.toml` has one setting, `ssh_config`. `--edit` now also tries `$EDITOR`
+  and `vim`.

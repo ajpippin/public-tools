@@ -1,18 +1,131 @@
 #!/usr/bin/env python3
 """List the hosts in ~/.ssh/config, or open the file in an editor."""
 
+import argparse
+import json
 import os
 import re
-import shlex
+import shutil
 import subprocess
 import sys
 
+# `make install` fills this in. When it is empty, as in a checkout, --version
+# asks Git.
+VERSION = ""
+
 PREFIX = "Host "
 RULE = "  - -------------------------------------"
+USAGE = """\
+Usage: scon [--config FILE] [regex]
+       scon [--config FILE] config [show|edit|init]
+       scon [--edit|--help|--version]"""
+HELP = f"""
+{USAGE}
+
+Lists the hosts in ~/.ssh/config, or those matching a Python regular expression.
+
+Commands:
+  config show  Show the configuration file's location and the settings (the default)
+  config edit  Edit the configuration file with $VISUAL, $EDITOR, vim, or vi
+  config init  Print an example configuration file, with every setting commented out
+
+Options:
+      --config FILE  TOML configuration file (or SCON_CONFIG)
+  -e, --edit         Edit the SSH configuration file
+  -h, --help         Print help
+  -V, --version      Print version
+
+To search for the word config itself, use: scon -- config"""
+
+DEFAULTS = {"ssh_config": "~/.ssh/config"}
+STARTER = """\
+# scon configuration. Uncomment and edit values to override defaults.
+# Used from ~/.config/tools/scon.toml, or the file SCON_CONFIG or --config names.
+
+# The SSH configuration file to list and edit.
+# ssh_config = "~/.ssh/config"
+"""
 
 
-def usage(program):
-    return f"Usage: {program} [regex]\n       {program} [--edit|--help]"
+def git(*args):
+    """Git's output from this script's directory, or "" if it fails."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", os.path.dirname(os.path.realpath(__file__)), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return ""
+    return result.stdout.decode().strip() if result.returncode == 0 else ""
+
+
+def version():
+    """The scon-v* tag on this commit, or dev, and the commit's short SHA."""
+    if VERSION:
+        return VERSION
+    # A copy that was put in some other repository isn't at that one's version.
+    if git("rev-parse", "--show-prefix") != "scon/":
+        return "dev unknown"
+    # Other tools share the repository, so only scon's own tags count.
+    tag = git("describe", "--tags", "--exact-match", "--match", "scon-v*")
+    sha = git("rev-parse", "--short=7", "HEAD")
+    return f"{tag[len('scon-'):] or 'dev'} {sha or 'unknown'}"
+
+
+def settings_path(option):
+    """The configuration file, looked up in the same order as the other tools."""
+    path = option or os.environ.get("SCON_CONFIG")
+    if path:
+        return path
+    xdg = os.environ.get("XDG_CONFIG_HOME", "")
+    bases = [xdg] if os.path.isabs(xdg) else []
+    bases.append(os.path.join(os.path.expanduser("~"), ".config"))
+    paths = [os.path.join(base, "tools", "scon.toml") for base in bases]
+    paths += [os.path.join(base, "scon.toml") for base in bases]
+    return next(filter(os.path.exists, paths), paths[0])
+
+
+def load_settings(path, required):
+    """The defaults, overridden by the file, which can be missing unless required."""
+    if not required and not os.path.exists(path):
+        return dict(DEFAULTS)
+    # Imported here because it needs Python 3.11, and the defaults don't need it.
+    try:
+        import tomllib
+    except ImportError:
+        raise ValueError(f"reading {path} needs Python 3.11 or later") from None
+    with open(path, "rb") as file:
+        try:
+            settings = tomllib.load(file)
+        except ValueError as error:
+            raise ValueError(f"parse config {path}: {error}") from None
+    for name, value in settings.items():
+        if name not in DEFAULTS:
+            raise ValueError(f"config {path} has an unknown setting {name}")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"config {path} needs text for {name}")
+    return {**DEFAULTS, **settings}
+
+
+def show_settings(path, required):
+    settings = load_settings(path, required)
+    missing = "" if os.path.exists(path) else " (missing, so these are the defaults)"
+    print(f"# Config file: {path}{missing}\n")
+    for name, value in settings.items():
+        print(f"{name} = {json.dumps(value, ensure_ascii=False)}")
+    return 0
+
+
+def edit_settings(path):
+    if not os.path.exists(path):
+        raise ValueError(
+            f"no configuration file at {path}\n\nCreate one with:\n"
+            f'  mkdir -p "{os.path.dirname(path) or "."}"\n'
+            f'  scon config init > "{path}"'
+        )
+    return edit(path)
 
 
 def read_hosts(config):
@@ -41,34 +154,92 @@ def show_hosts(config, pattern=None):
     return 0 if hosts else 1
 
 
-def edit(config):
-    """Open config with $VISUAL, which can include options, or vi."""
-    editor = shlex.split(os.environ.get("VISUAL", "")) or ["vi"]
-    status = subprocess.run([*editor, config], check=False).returncode
+def choose_editor():
+    """The words of $VISUAL, or else $EDITOR, or else vim or vi.
+
+    A variable whose program isn't found is an error, so that the editor someone
+    chose is never silently replaced.
+    """
+    for name in ("VISUAL", "EDITOR"):
+        value = os.environ.get(name, "").strip()
+        if not value:
+            continue
+        # A value that is a file's path as a whole can contain spaces.
+        whole = os.path.expanduser(value)
+        words = [whole] if os.sep in whole and os.path.isfile(whole) else value.split()
+        words[0] = os.path.expanduser(words[0])
+        if not shutil.which(words[0]):
+            raise ValueError(f'editor not found: {name} is "{value}"')
+        return words
+    for program in ("vim", "vi"):
+        if shutil.which(program):
+            return [program]
+    raise ValueError("no editor found: set VISUAL or EDITOR, or install vim or vi")
+
+
+def edit(path):
+    """Open path in the editor, and return the editor's status."""
+    status = subprocess.run([*choose_editor(), path], check=False).returncode
     # A negative status is the signal that killed the editor.
     return status if status >= 0 else 128 - status
 
 
-def run(program, args):
-    config = os.path.join(os.path.expanduser("~"), ".ssh", "config")
-    option = args[0].lower() if args else ""
-    if option in ("--help", "-h"):
-        print(f"\n{usage(program)}")
+def parse(args):
+    """The options, whether this is the config command, and the other words."""
+    parser = argparse.ArgumentParser(
+        prog="scon", usage=USAGE[len("Usage: ") :], add_help=False, allow_abbrev=False
+    )
+    parser.add_argument("--config", metavar="FILE")
+    parser.add_argument("--edit", "-e", action="store_true")
+    parser.add_argument("--help", "-h", action="store_true")
+    parser.add_argument("--version", "-v", action="store_true")
+    parser.add_argument("words", nargs="*")
+    # What follows -- is a regex, whatever it looks like.
+    end = args.index("--") if "--" in args else len(args)
+    # These options work in any case, such as -V.
+    flags = ("--edit", "-e", "--help", "-h", "--version", "-v")
+    known = [arg.lower() if arg.lower() in flags else arg for arg in args[:end]]
+    options = parser.parse_intermixed_args(known)
+    is_config = options.words[:1] == ["config"]
+    words = options.words[is_config:] + args[end + 1 :]
+    if len(words) > 1:
+        parser.error(f"unexpected argument: {words[1]}")
+    if is_config and words and words[0] not in ("show", "edit", "init"):
+        parser.error(f"unknown config command: {words[0]}")
+    if options.edit and (is_config or words):
+        parser.error("--edit takes no other arguments")
+    return options, is_config, words
+
+
+def run(args):
+    options, is_config, words = parse(args)
+    if options.help:
+        print(HELP)
         return 0
-    if option in ("--edit", "-e"):
-        return edit(config)
-    if option.startswith("-") or len(args) > 1:
-        print(usage(program), file=sys.stderr)
-        return 2
-    return show_hosts(config, *args)
+    if options.version:
+        print(f"scon {version()}")
+        return 0
+    if is_config and words == ["init"]:
+        print(STARTER, end="")
+        return 0
+    path = settings_path(options.config)
+    # A file that was asked for has to exist.
+    required = bool(options.config or os.environ.get("SCON_CONFIG"))
+    if is_config:
+        if words == ["edit"]:
+            return edit_settings(path)
+        return show_settings(path, required)
+    ssh_config = os.path.expanduser(load_settings(path, required)["ssh_config"])
+    if options.edit:
+        return edit(ssh_config)
+    return show_hosts(ssh_config, *words)
 
 
 def main():
-    program = os.path.basename(sys.argv[0])
     # Print names that aren't UTF-8 as they are in the file.
     sys.stdout.reconfigure(errors="surrogateescape")
     try:
-        status = run(program, sys.argv[1:])
+        status = run(sys.argv[1:])
         sys.stdout.flush()
         return status
     except BrokenPipeError:
@@ -77,9 +248,9 @@ def main():
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0
     except re.error as error:
-        print(f"{program}: invalid regex: {error}", file=sys.stderr)
+        print(f"scon: invalid regex: {error}", file=sys.stderr)
     except (OSError, ValueError) as error:
-        print(f"{program}: {error}", file=sys.stderr)
+        print(f"scon: {error}", file=sys.stderr)
     return 2
 
 

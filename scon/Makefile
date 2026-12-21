@@ -11,9 +11,16 @@ all: build
 build:
 	$(PYTHON) -c 'import ast; ast.parse(open("scon", encoding="utf-8").read(), "scon")'
 
+# The installed copy is outside the repository, so it gets its version here.
 install: build
 	install -d "$(BINDIR)"
-	install -m 0755 scon "$(BINDIR)/scon"
+	@set -eu; \
+	version=$$($(PYTHON) scon --version); \
+	script=$$(mktemp); \
+	trap 'rm -f "$$script"' EXIT; \
+	sed "s|^VERSION = .*|VERSION = \"$${version#scon }\"|" scon > "$$script"; \
+	echo "install $$version in $(BINDIR)"; \
+	install -m 0755 "$$script" "$(BINDIR)/scon"
 
 test:
 	$(PYTHON) -B -m unittest discover -s tests
