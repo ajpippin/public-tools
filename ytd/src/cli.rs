@@ -12,7 +12,6 @@ use std::process::Command;
 const LIST_TEMPLATE: &str = "%(title)s [%(id)s]";
 const VIDEO_URL: &str = "https://www.youtube.com/watch?v=";
 const PLAYLIST_URL: &str = "https://www.youtube.com/playlist?list=";
-const COOKIES: [&str; 2] = ["--cookies-from-browser", "chrome"];
 const COMMANDS: [&str; 5] = ["get", "list", "config", "examples", "help"];
 const EXAMPLES: &str = r#"Examples of saving files with ytd get. A URL can also be a bare video ID.
 
@@ -142,10 +141,14 @@ struct Target {
     #[arg(
         long,
         overrides_with = "no_cookies",
-        help = "Use Chrome's cookies (the default)"
+        help = "Use the cookies of the configured browser, Chrome unless set (the default)"
     )]
     cookies: bool,
-    #[arg(long, overrides_with = "cookies", help = "Don't use Chrome's cookies")]
+    #[arg(
+        long,
+        overrides_with = "cookies",
+        help = "Don't use a browser's cookies"
+    )]
     no_cookies: bool,
     #[arg(value_name = "URL", required = true)]
     urls: Vec<String>,
@@ -543,7 +546,10 @@ fn shared_arguments(target: &Target, settings: &Config, list: bool) -> Vec<OsStr
     let mut args: Vec<OsString> = vec![];
     // Ahead of the user's own yt-dlp options, so that those win.
     if target.uses_cookies() {
-        args.extend(COOKIES.map(Into::into));
+        args.extend([
+            "--cookies-from-browser".into(),
+            (&settings.cookies_from_browser).into(),
+        ]);
     }
     args.extend(settings.extra_args.iter().map(Into::into));
     args.extend(target.passthrough.iter().map(Into::into));
@@ -607,6 +613,7 @@ mod tests {
             ffmpeg_binary: "ffmpeg".into(),
             download_dir: "/downloads".into(),
             output_template: "%(id)s.%(ext)s".into(),
+            cookies_from_browser: "chrome".into(),
             extra_args: vec!["--no-mtime".into()],
             aliases: BTreeMap::new(),
             env: BTreeMap::new(),
@@ -1114,6 +1121,7 @@ mod tests {
 
     #[test]
     fn cookies_are_used_unless_turned_off() {
+        const COOKIES: [&str; 2] = ["--cookies-from-browser", "chrome"];
         for command in ["get", "list"] {
             for (options, expected) in [
                 (&[][..], true),

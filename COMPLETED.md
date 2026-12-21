@@ -113,6 +113,8 @@
   without the prefix.
 - Made `ytd get` and `ytd list` use Chrome's cookies by default, through yt-dlp's
   `--cookies-from-browser chrome`. `--no-cookies` turns that off.
+- Added the `cookies_from_browser` setting to `ytd`, which chooses the browser and
+  profile, such as `chrome:Profile 1`.
 
 ## Configuration lookup
 
