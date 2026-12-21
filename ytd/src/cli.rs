@@ -12,6 +12,7 @@ use std::process::Command;
 const LIST_TEMPLATE: &str = "%(title)s [%(id)s]";
 const VIDEO_URL: &str = "https://www.youtube.com/watch?v=";
 const PLAYLIST_URL: &str = "https://www.youtube.com/playlist?list=";
+const COOKIES: [&str; 2] = ["--cookies-from-browser", "chrome"];
 const COMMANDS: [&str; 5] = ["get", "list", "config", "examples", "help"];
 const EXAMPLES: &str = r#"Examples of saving files with ytd get. A URL can also be a bare video ID.
 
@@ -138,6 +139,14 @@ enum Kind {
 
 #[derive(Args)]
 struct Target {
+    #[arg(
+        long,
+        overrides_with = "no_cookies",
+        help = "Use Chrome's cookies (the default)"
+    )]
+    cookies: bool,
+    #[arg(long, overrides_with = "cookies", help = "Don't use Chrome's cookies")]
+    no_cookies: bool,
     #[arg(value_name = "URL", required = true)]
     urls: Vec<String>,
     #[arg(
@@ -146,6 +155,13 @@ struct Target {
         help = "Passed to yt-dlp as is"
     )]
     passthrough: Vec<String>,
+}
+
+impl Target {
+    // Each option overrides the other, so the last one given wins.
+    fn uses_cookies(&self) -> bool {
+        self.cookies || !self.no_cookies
+    }
 }
 
 pub fn run() -> Result<()> {
@@ -515,6 +531,10 @@ fn invocations(action: &Action, settings: &Config, scratch: &Path) -> Result<Vec
     Ok(runs
         .into_iter()
         .map(|mut args| {
+            // Ahead of the user's own yt-dlp options, so that those win.
+            if target.uses_cookies() {
+                args.extend(COOKIES.map(Into::into));
+            }
             args.extend(settings.extra_args.iter().map(Into::into));
             args.extend(target.passthrough.iter().map(Into::into));
             args.push("--".into());
@@ -827,6 +847,8 @@ mod tests {
                 "mp4",
                 "--remux-video",
                 "mp4",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "--",
                 "https://example.com/a"
@@ -847,6 +869,8 @@ mod tests {
                 "--extract-audio",
                 "--audio-format",
                 "mp3",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -863,6 +887,8 @@ mod tests {
             [
                 "--flat-playlist",
                 "--dump-single-json",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -898,6 +924,8 @@ mod tests {
                 "fr",
                 "--convert-subs",
                 "srt",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "-q",
                 "--",
@@ -993,6 +1021,8 @@ mod tests {
                 "--flat-playlist",
                 "--print",
                 "%(title)s [%(id)s]",
+                "--cookies-from-browser",
+                "chrome",
                 "--no-mtime",
                 "--",
                 "u1"
@@ -1072,6 +1102,30 @@ mod tests {
             Some("get")
         );
         assert_eq!(word(&["ytd", "--config", "x.toml"]), None);
+    }
+
+    #[test]
+    fn cookies_are_used_unless_turned_off() {
+        for command in ["get", "list"] {
+            for (options, expected) in [
+                (&[][..], true),
+                (&["--cookies"], true),
+                (&["--no-cookies"], false),
+                (&["--cookies", "--no-cookies"], false),
+                (&["--no-cookies", "--cookies"], true),
+            ] {
+                let args = built(&[&[command], options, &["u1"]].concat());
+                assert_eq!(
+                    args.windows(2).any(|pair| pair == COOKIES),
+                    expected,
+                    "{command} {options:?}"
+                );
+                assert_eq!(args.contains(&COOKIES[0].to_owned()), expected);
+            }
+        }
+        for run in runs(&["get", "--type", "all", "u1"]).unwrap() {
+            assert!(run.windows(2).any(|pair| pair == COOKIES));
+        }
     }
 
     #[test]
