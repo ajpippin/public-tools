@@ -21,8 +21,8 @@ ytd config init > ~/.config/tools/ytd.toml
 ```
 
 ```text
-ytd get [--dir DIR] [--type TYPES] [--video] [--audio] [--transcript] [--lang LANGS] <url>... [-- <yt-dlp argument>...]
-ytd list [--text] <url>... [-- <yt-dlp argument>...]
+ytd get [--dir DIR] [--type TYPES] [--video] [--audio] [--transcript] [--lang LANGS] [--cookies | --no-cookies] <url>... [-- <yt-dlp argument>...]
+ytd list [--text] [--cookies | --no-cookies] <url>... [-- <yt-dlp argument>...]
 ytd config [print | init | edit]
 ytd examples
 ytd --version
@@ -75,6 +75,12 @@ and prints each file's path. The file goes in the download directory, as
 auto-generated ones otherwise. `--lang` defaults to `en` and takes what yt-dlp's
 `--sub-langs` takes, such as `en.*` or `en,fr`, and is an error without `txt`. It stops with an error if nothing
 is available.
+
+`get` and `list` pass `--cookies-from-browser chrome` to yt-dlp, so that it uses
+Chrome's cookies. `--no-cookies` leaves that out, and `--cookies` is the default.
+The last of the two wins, so `--cookies` also undoes a `--no-cookies` in an alias.
+For another browser, set it in `extra_args` or after `--`, such as
+`-- --cookies-from-browser firefox`, which replaces Chrome.
 
 A URL can be a bare YouTube video ID. An 11-character ID that starts with `-` is
 turned into a full URL, so that it isn't read as an option.

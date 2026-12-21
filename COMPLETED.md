@@ -111,6 +111,8 @@
 - Added `ytd examples`, which prints example `get` commands for each format.
 - Released `ytd` 1.0, tagged `ytd-v1.0`. `--version` shows only `ytd-v*` tags,
   without the prefix.
+- Made `ytd get` and `ytd list` use Chrome's cookies by default, through yt-dlp's
+  `--cookies-from-browser chrome`. `--no-cookies` turns that off.
 
 ## Configuration lookup
 
