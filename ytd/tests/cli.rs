@@ -140,6 +140,23 @@ fn no_cookies_leaves_out_the_browser_option() {
 }
 
 #[test]
+fn cookies_come_from_the_configured_browser() {
+    let fixture = fixture();
+    fixture.add_config("cookies_from_browser = \"chrome:Profile 1\"\n");
+    fixture.run().args(["list", "u1"]).assert().success();
+    fixture
+        .run()
+        .args(["list", "--no-cookies", "u2"])
+        .assert()
+        .success();
+    assert_eq!(
+        fixture.recorded(),
+        "--flat-playlist\n--dump-single-json\n--cookies-from-browser\nchrome:Profile 1\n--\nu1\n\
+         --flat-playlist\n--dump-single-json\n--\nu2\n"
+    );
+}
+
+#[test]
 fn reports_yt_dlp_failure() {
     let fixture = fixture();
     fixture
