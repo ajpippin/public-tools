@@ -527,24 +527,32 @@ fn invocations(action: &Action, settings: &Config, scratch: &Path) -> Result<Vec
             (vec![args], target)
         }
     };
-    let list = matches!(action, Action::List { .. });
+    let shared = shared_arguments(target, settings, matches!(action, Action::List { .. }));
     Ok(runs
         .into_iter()
         .map(|mut args| {
-            // Ahead of the user's own yt-dlp options, so that those win.
-            if target.uses_cookies() {
-                args.extend(COOKIES.map(Into::into));
-            }
-            args.extend(settings.extra_args.iter().map(Into::into));
-            args.extend(target.passthrough.iter().map(Into::into));
-            args.push("--".into());
-            for url in &target.urls {
-                let playlist = if list { playlist_url(url) } else { None };
-                args.push(playlist.unwrap_or_else(|| url.clone()).into());
-            }
+            args.extend_from_slice(&shared);
             args
         })
         .collect())
+}
+
+// What every run ends with: the cookies, the user's own yt-dlp options, and the
+// URLs.
+fn shared_arguments(target: &Target, settings: &Config, list: bool) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec![];
+    // Ahead of the user's own yt-dlp options, so that those win.
+    if target.uses_cookies() {
+        args.extend(COOKIES.map(Into::into));
+    }
+    args.extend(settings.extra_args.iter().map(Into::into));
+    args.extend(target.passthrough.iter().map(Into::into));
+    args.push("--".into());
+    for url in &target.urls {
+        let playlist = if list { playlist_url(url) } else { None };
+        args.push(playlist.unwrap_or_else(|| url.clone()).into());
+    }
+    args
 }
 
 fn get_arguments(
