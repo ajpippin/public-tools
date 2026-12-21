@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository layout
 
-Four Rust CLI crates, `ollama-shelf`, `template`, `topic`, and `ytd`, and `common`, a library crate (`tools-common`) that they share as a path dependency. There is no Cargo workspace and no root `Cargo.toml`, so `cargo` commands must run inside a crate directory or use `--manifest-path`. Each crate has its own `Cargo.lock` and `target/`.
+Four Rust CLI crates, `ollama-shelf`, `template`, `topic`, and `ytd`, and `common`, a library crate (`tools-common`) that they share as a path dependency. `scon` is a standalone Python script, using only the standard library, with its own `Makefile` and `unittest` tests; the top-level `Makefile`, CI and SonarQube don't cover it, so test it with `make -C scon test`. There is no Cargo workspace and no root `Cargo.toml`, so `cargo` commands must run inside a crate directory or use `--manifest-path`. Each crate has its own `Cargo.lock` and `target/`.
 
 Each tool's README is its full command and configuration reference. `docs/` holds the original shell and C++ sources and the prompt used for the first port; nothing builds from it.
 
@@ -32,7 +32,7 @@ Each tool also has its own `Makefile`, with `build`, `install` (to `$BINDIR`, de
 
 ## Architecture
 
-All the tools share a shape: `main.rs` calls `cli::run()` and prints errors with `{error:#}`, and `cli.rs` holds the clap definitions and command dispatch. `config.rs` handles the configuration, which is YAML except in `ytd`, where it is TOML. The domain logic is in `template/src/engine.rs` and `topic/src/store.rs`; `ollama-shelf` keeps its logic in `cli.rs` and `config.rs`, and `ytd` adds `ytd/src/transcript.rs`. Code that would otherwise be copied between tools goes in `common`: `tools_common::config` finds the configuration file (`default_path`), finds `--config` before clap runs (`config_argument`), expands `~` (`expand_home`), formats and prints `config print` output (`show`, `print`), and phrases `config init`'s result (`init_message`); and `tools_common::editor` chooses and runs the editor (`$VISUAL`, `$EDITOR`, `vim`, then `vi`). SonarQube fails the build on duplicated lines, so put new shared behavior there rather than copying it. The rest of each tool's shape is still repeated by design.
+All the Rust tools share a shape: `main.rs` calls `cli::run()` and prints errors with `{error:#}`, and `cli.rs` holds the clap definitions and command dispatch. `config.rs` handles the configuration, which is YAML except in `ytd`, where it is TOML. The domain logic is in `template/src/engine.rs` and `topic/src/store.rs`; `ollama-shelf` keeps its logic in `cli.rs` and `config.rs`, and `ytd` adds `ytd/src/transcript.rs`. Code that would otherwise be copied between tools goes in `common`: `tools_common::config` finds the configuration file (`default_path`), finds `--config` before clap runs (`config_argument`), expands `~` (`expand_home`), formats and prints `config print` output (`show`, `print`), and phrases `config init`'s result (`init_message`); and `tools_common::editor` chooses and runs the editor (`$VISUAL`, `$EDITOR`, `vim`, then `vi`). SonarQube fails the build on duplicated lines, so put new shared behavior there rather than copying it. The rest of each tool's shape is still repeated by design.
 
 ### Configuration
 

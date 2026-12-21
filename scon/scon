@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""List the hosts in ~/.ssh/config, or open the file in an editor."""
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+PREFIX = "Host "
+RULE = "  - -------------------------------------"
+
+
+def usage(program):
+    return f"Usage: {program} [regex]\n       {program} [--edit|--help]"
+
+
+def read_hosts(config):
+    """The names on each Host line, sorted by line."""
+    with open(config, encoding="utf-8", errors="surrogateescape") as file:
+        return sorted(
+            line[len(PREFIX) :].strip() for line in file if line.startswith(PREFIX)
+        )
+
+
+def show_hosts(config, pattern=None):
+    """Print every host, or those matching pattern; 1 if none match, like grep."""
+    # Compiled first, so that a bad pattern is reported whatever the file holds.
+    regex = None if pattern is None else re.compile(pattern)
+    hosts = read_hosts(config)
+    if regex is None:
+        print(f'\nHostnames in "{config}" ....')
+        print(RULE)
+    else:
+        hosts = [host for host in hosts if regex.search(host)]
+    for host in hosts:
+        print(f"  * {host}")
+    if regex is None:
+        print(RULE)
+        return 0
+    return 0 if hosts else 1
+
+
+def edit(config):
+    """Open config with $VISUAL, which can include options, or vi."""
+    editor = shlex.split(os.environ.get("VISUAL", "")) or ["vi"]
+    status = subprocess.run([*editor, config], check=False).returncode
+    # A negative status is the signal that killed the editor.
+    return status if status >= 0 else 128 - status
+
+
+def run(program, args):
+    config = os.path.join(os.path.expanduser("~"), ".ssh", "config")
+    option = args[0].lower() if args else ""
+    if option in ("--help", "-h"):
+        print(f"\n{usage(program)}")
+        return 0
+    if option in ("--edit", "-e"):
+        return edit(config)
+    if option.startswith("-") or len(args) > 1:
+        print(usage(program), file=sys.stderr)
+        return 2
+    return show_hosts(config, *args)
+
+
+def main():
+    program = os.path.basename(sys.argv[0])
+    # Print names that aren't UTF-8 as they are in the file.
+    sys.stdout.reconfigure(errors="surrogateescape")
+    try:
+        status = run(program, sys.argv[1:])
+        sys.stdout.flush()
+        return status
+    except BrokenPipeError:
+        # The reader, such as head, has what it wants. Point stdout elsewhere so
+        # that Python's own flush at exit doesn't fail too.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
+    except re.error as error:
+        print(f"{program}: invalid regex: {error}", file=sys.stderr)
+    except (OSError, ValueError) as error:
+        print(f"{program}: {error}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
